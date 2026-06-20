@@ -1,0 +1,146 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/add-offsets-to-txn.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka AddOffsetsToTxn API (key 25). Associates a consumer group with
+# a transaction so that offsets committed by sendOffsetsToTransaction
+# are included in the transaction's atomic commit/abort.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.addoffsetstotxn
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, readString,
+    writeCompactString, readCompactString,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class AddOffsetsToTxnRequest:
+
+    """
+    AddOffsetsToTxn API request (key 25). Links a consumer group
+    to the current transaction.
+    """
+
+    public I64 apiVersion
+    public String transactionalId
+    public I64 producerId
+    public I64 producerEpoch
+    public String groupId
+
+    public function AddOffsetsToTxnRequest( self, I64 apiVersion, String transactionalId, I64 producerId, I64 producerEpoch, String groupId ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version (0-3).
+            transactionalId (String):
+                The transactional ID.
+            producerId (I64):
+                The producer ID.
+            producerEpoch (I64):
+                The producer epoch.
+            groupId (String):
+                The consumer group ID to associate with the transaction.
+        """
+
+        self.apiVersion = apiVersion
+        self.transactionalId = transactionalId
+        self.producerId = producerId
+        self.producerEpoch = producerEpoch
+        self.groupId = groupId
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the AddOffsetsToTxn request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        if flexible:
+            writeCompactString( buffer, self.transactionalId )
+        else:
+            writeString( buffer, self.transactionalId )
+
+        buffer.putI64( self.producerId )
+        buffer.putI16( self.producerEpoch )
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.groupId )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+public class AddOffsetsToTxnResponse:
+
+    """
+    AddOffsetsToTxn API response.
+    """
+
+    public I64 apiVersion
+    public I64 throttleTimeMs
+    public I64 errorCode
+
+    public function AddOffsetsToTxnResponse( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for decoding.
+        """
+
+        self.apiVersion = apiVersion
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+
+    public function decode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Decode an AddOffsetsToTxn response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        self.throttleTimeMs = buffer.getI32()
+        self.errorCode = buffer.getI16()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    AddOffsetsToTxnRequest,
+    AddOffsetsToTxnResponse
+}
