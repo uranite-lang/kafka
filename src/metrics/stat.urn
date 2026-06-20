@@ -1,0 +1,51 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/stat.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Interface for statistics that accumulate values over time.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.stat
+
+from metrics.metric-config import MetricConfig
+
+public interface Stat:
+
+    """
+    A statistic that is updated incrementally as values are recorded.
+    """
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Record a new value.
+
+        Parameters:
+            config (MetricConfig):
+                The metric configuration.
+            value (I64):
+                The value to record (scaled by 1000).
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+export {
+    Stat
+}
