@@ -1,0 +1,158 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/plain.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL PLAIN mechanism (RFC 4616). Sends credentials as:
+#   \0<username>\0<password>
+# in a single authentication message. Simple but requires TLS for
+# credential protection in transit.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.plain
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, writeByteAt, readByteAt
+from uranite.encoding.binary import copyBytes
+from sasl.mechanism import SaslMechanism
+
+public class PlainMechanism implements SaslMechanism:
+
+    """
+    SASL PLAIN mechanism. Constructs a single authentication message
+    containing the username and password separated by null bytes.
+    """
+
+    protect String username
+    protect String password
+    protect I64 messageAddress
+    protect I64 messageLength
+    protect Boolean completed
+
+    public function PlainMechanism( self, String username, String password ) -> Void:
+
+        """
+        Construct a PLAIN mechanism with the given credentials.
+
+        Parameters:
+            username (String):
+                The SASL username.
+            password (String):
+                The SASL password.
+        """
+
+        self.username = username
+        self.password = password
+        self.completed = False
+
+        I64 usernameAddress = stringToPtr( username )
+        I64 usernameLength = stringLen( username )
+        I64 passwordAddress = stringToPtr( password )
+        I64 passwordLength = stringLen( password )
+
+        self.messageLength = 1 + usernameLength + 1 + passwordLength
+        self.messageAddress = alloc( self.messageLength )
+
+        writeByteAt( self.messageAddress, 0, 0 )
+        copyBytes( usernameAddress, 0, self.messageAddress, 1, usernameLength )
+        writeByteAt( self.messageAddress, 1 + usernameLength, 0 )
+        copyBytes( passwordAddress, 0, self.messageAddress, 2 + usernameLength, passwordLength )
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Returns:
+            String:
+                "PLAIN"
+        """
+
+        return "PLAIN"
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Return the pre-built PLAIN authentication message.
+
+        Returns:
+            I64:
+                Base address of the \\0username\\0password bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.messageAddress
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Return the length of the authentication message.
+
+        Returns:
+            I64:
+                Total length including null separators.
+        """
+
+        return self.messageLength
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's response. PLAIN authentication completes
+        in a single round trip — the server either accepts or rejects
+        the credentials.
+
+        Parameters:
+            serverBytesAddress (I64):
+                Base address of the server response (ignored for PLAIN).
+            serverBytesLength (I64):
+                Length of the server response.
+
+        Returns:
+            Boolean:
+                Always True (single-step mechanism).
+        """
+
+        self.completed = True
+        return True
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True after receive() has been called.
+        """
+
+        return self.completed
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate the authentication message buffer.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.messageAddress != 0:
+            dealloc( self.messageAddress )
+            self.messageAddress = 0
+
+export {
+    PlainMechanism
+}
