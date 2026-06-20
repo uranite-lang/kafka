@@ -1,0 +1,78 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/kafka-metric.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# KafkaMetric binds a MetricName to a Measurable with configuration.
+# This is the concrete metric object stored in the metrics registry.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.kafkametric
+
+from metrics.metric-name import MetricName
+from metrics.metric-config import MetricConfig
+from metrics.measurable import Measurable
+
+public class KafkaMetric:
+
+    """
+    A named, configured, measurable metric. The central object in the
+    metrics framework — registered in the Metrics class and reported
+    via MetricsReporter.
+    """
+
+    public MetricName metricName
+    public Measurable measurable
+    public MetricConfig config
+
+    public function KafkaMetric( self, MetricName metricName, Measurable measurable, MetricConfig config ) -> Void:
+
+        """
+        Parameters:
+            metricName (MetricName):
+                The metric's identity (group, name, tags).
+            measurable (Measurable):
+                The measurement source.
+            config (MetricConfig):
+                Configuration for sampling and quotas.
+        """
+
+        self.metricName = metricName
+        self.measurable = measurable
+        self.config = config
+
+    public function value( self, I64 currentTimeMs ) -> I64:
+
+        """
+        Measure the current value of this metric.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            I64:
+                Measured value (scaled by 1000).
+
+        Complexity:
+            Time: O(s) where s is number of samples
+            Space: O(1)
+        """
+
+        return self.measurable.measure( self.config, currentTimeMs )
+
+export {
+    KafkaMetric
+}
