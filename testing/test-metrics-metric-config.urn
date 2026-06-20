@@ -1,0 +1,28 @@
+package testing
+
+from metrics.metric-config import MetricConfig
+from uranite.testing.assertions import {
+    assertEqualI64, assertTrue
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Metrics MetricConfig Tests ===" )
+
+    MetricConfig defaultConfig = new MetricConfig()
+    assertEqualI64( 2, defaultConfig.samples, "default samples = 2" )
+    assertEqualI64( 30000, defaultConfig.timeWindowMs, "default timeWindowMs = 30000" )
+    putsln( "default constructor OK" )
+
+    MetricConfig customConfig = new MetricConfig()
+    customConfig.samples = 10
+    customConfig.timeWindowMs = 60000
+    customConfig.setQuota( 5000, True )
+    assertEqualI64( 10, customConfig.samples, "custom samples = 10" )
+    assertEqualI64( 60000, customConfig.timeWindowMs, "custom timeWindowMs = 60000" )
+    assertEqualI64( 5000, customConfig.quotaBound, "custom quotaBound = 5000" )
+    assertTrue( customConfig.quotaIsUpper, "custom quotaIsUpper" )
+    putsln( "custom config OK" )
+
+    putsln( "=== All Kafka Metrics MetricConfig Tests Passed ===" )
+    return 0
