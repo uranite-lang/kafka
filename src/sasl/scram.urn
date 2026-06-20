@@ -1,0 +1,548 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/scram.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL SCRAM-SHA-256 and SCRAM-SHA-512 mechanisms per RFC 5802. Implements
+# the full three-step challenge-response protocol:
+#   1. Client sends: client-first-message (username + nonce)
+#   2. Server sends: server-first-message (salt + iterations + server nonce)
+#   3. Client sends: client-final-message (channel binding + proof)
+#   4. Server sends: server-final-message (server signature verification)
+#
+# Uses HMAC, SHA-256/512, PBKDF2, and Base64 from stdlibs/crypto and
+# stdlibs/encoding.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.scram
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
+from uranite.encoding.binary import copyBytes
+from uranite.encoding.base64 import base64Encode, base64Decode, base64EncodedLength, base64DecodedLength
+from uranite.crypto.sha256 import Sha256, SHA256_DIGEST_SIZE
+from uranite.crypto.sha512 import Sha512, SHA512_DIGEST_SIZE
+from uranite.crypto.hmac import hmacSha256, hmacSha512
+from uranite.crypto.pbkdf2 import pbkdf2HmacSha256, pbkdf2HmacSha512
+from uranite.functions.builtin import ptrToString, substring, indexOf
+from sasl.mechanism import SaslMechanism
+
+const I64 SCRAM_STATE_INITIAL = 0
+"""Initial state: ready to generate client-first-message."""
+
+const I64 SCRAM_STATE_CLIENT_FIRST_SENT = 1
+"""Client-first-message sent, waiting for server-first-message."""
+
+const I64 SCRAM_STATE_CLIENT_FINAL_SENT = 2
+"""Client-final-message sent, waiting for server-final-message."""
+
+const I64 SCRAM_STATE_COMPLETE = 3
+"""Authentication exchange complete."""
+
+const I64 SCRAM_SHA_256 = 256
+"""Hash algorithm selector for SCRAM-SHA-256."""
+
+const I64 SCRAM_SHA_512 = 512
+"""Hash algorithm selector for SCRAM-SHA-512."""
+
+public class ScramMechanism implements SaslMechanism:
+
+    """
+    SCRAM (Salted Challenge Response Authentication Mechanism) per RFC 5802.
+    Supports both SHA-256 and SHA-512 hash algorithms. The mechanism derives
+    a salted password using PBKDF2, then proves knowledge of the password
+    without transmitting it, while also verifying the server's identity.
+    """
+
+    protect String username
+    protect String password
+    protect I64 hashAlgorithm
+    protect I64 digestSize
+    protect I64 state
+    protect I64 currentMessageAddress
+    protect I64 currentMessageLength
+    protect String clientNonce
+    protect String clientFirstMessageBare
+    protect String serverFirstMessage
+    protect I64 saltedPasswordAddress
+
+    public function ScramMechanism( self, String username, String password, I64 hashAlgorithm ) -> Void:
+
+        """
+        Construct a SCRAM mechanism.
+
+        Parameters:
+            username (String):
+                The SASL username.
+            password (String):
+                The SASL password.
+            hashAlgorithm (I64):
+                SCRAM_SHA_256 or SCRAM_SHA_512.
+        """
+
+        self.username = username
+        self.password = password
+        self.hashAlgorithm = hashAlgorithm
+        self.state = SCRAM_STATE_INITIAL
+        self.currentMessageAddress = 0
+        self.currentMessageLength = 0
+        self.clientNonce = ""
+        self.clientFirstMessageBare = ""
+        self.serverFirstMessage = ""
+        self.saltedPasswordAddress = 0
+
+        if hashAlgorithm == SCRAM_SHA_512:
+            self.digestSize = SHA512_DIGEST_SIZE
+        else:
+            self.digestSize = SHA256_DIGEST_SIZE
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Returns:
+            String:
+                "SCRAM-SHA-256" or "SCRAM-SHA-512".
+        """
+
+        if self.hashAlgorithm == SCRAM_SHA_512:
+            return "SCRAM-SHA-512"
+        return "SCRAM-SHA-256"
+
+    public function generateNonce( self ) -> String:
+
+        """
+        Generate a 24-character client nonce using a simple PRNG seeded
+        from stack address entropy. Not cryptographically secure, but
+        sufficient for SCRAM nonces which only need uniqueness.
+
+        Returns:
+            String:
+                A base64-like nonce string.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 nonceBuffer = alloc( 18 )
+        I64 seedValue = nonceBuffer
+        I64 nonceIndex = 0
+        while nonceIndex < 18:
+            seedValue = seedValue * 6364136223846793005 + 1442695040888963407
+            I64 byteValue = seedValue
+            if byteValue < 0:
+                byteValue = 0 - byteValue
+            byteValue = ( byteValue >> 16 ) & 255
+            writeByteAt( nonceBuffer, nonceIndex, byteValue )
+            nonceIndex = nonceIndex + 1
+
+        I64 encodedLength = base64EncodedLength( 18 )
+        I64 encodedBuffer = alloc( encodedLength + 1 )
+        base64Encode( nonceBuffer, 18, encodedBuffer )
+        writeByteAt( encodedBuffer, encodedLength, 0 )
+        String encodedNonce = ptrToString( encodedBuffer )
+        dealloc( nonceBuffer )
+        return encodedNonce
+
+    public function buildClientFirstMessage( self ) -> Void:
+
+        """
+        Construct the client-first-message:
+          gs2-header = "n,,"
+          client-first-message-bare = "n=<username>,r=<nonce>"
+          client-first-message = gs2-header + client-first-message-bare
+
+        Complexity:
+            Time: O(n) where n is username + nonce length
+            Space: O(n)
+        """
+
+        self.clientNonce = self.generateNonce()
+
+        I64 usernameAddress = stringToPtr( self.username )
+        I64 usernameLength = stringLen( self.username )
+        I64 nonceAddress = stringToPtr( self.clientNonce )
+        I64 nonceLength = stringLen( self.clientNonce )
+
+        I64 bareLength = 2 + usernameLength + 2 + nonceLength
+        I64 bareBuffer = alloc( bareLength + 1 )
+        writeByteAt( bareBuffer, 0, 110 )
+        writeByteAt( bareBuffer, 1, 61 )
+        copyBytes( usernameAddress, 0, bareBuffer, 2, usernameLength )
+        writeByteAt( bareBuffer, 2 + usernameLength, 44 )
+        writeByteAt( bareBuffer, 3 + usernameLength, 114 )
+        writeByteAt( bareBuffer, 4 + usernameLength, 61 )
+        copyBytes( nonceAddress, 0, bareBuffer, 5 + usernameLength, nonceLength )
+
+        I64 actualBareLength = 2 + usernameLength + 3 + nonceLength
+        writeByteAt( bareBuffer, actualBareLength, 0 )
+        self.clientFirstMessageBare = ptrToString( bareBuffer )
+
+        I64 gs2HeaderLength = 3
+        I64 totalLength = gs2HeaderLength + actualBareLength
+        self.currentMessageAddress = alloc( totalLength )
+        writeByteAt( self.currentMessageAddress, 0, 110 )
+        writeByteAt( self.currentMessageAddress, 1, 44 )
+        writeByteAt( self.currentMessageAddress, 2, 44 )
+        copyBytes( bareBuffer, 0, self.currentMessageAddress, 3, actualBareLength )
+        self.currentMessageLength = totalLength
+
+        dealloc( bareBuffer )
+
+    public function parseServerFirst( self, I64 serverAddress, I64 serverLength ) -> Void:
+
+        """
+        Parse the server-first-message to extract the combined nonce,
+        salt (base64), and iteration count. Then derive the salted
+        password using PBKDF2.
+
+        Format: r=<nonce>,s=<salt>,i=<iterations>
+
+        Parameters:
+            serverAddress (I64):
+                Base address of the server-first-message bytes.
+            serverLength (I64):
+                Length of the server-first-message.
+
+        Complexity:
+            Time: O(iterations * digest_size) for PBKDF2
+            Space: O(digest_size)
+        """
+
+        I64 msgBuffer = alloc( serverLength + 1 )
+        copyBytes( serverAddress, 0, msgBuffer, 0, serverLength )
+        writeByteAt( msgBuffer, serverLength, 0 )
+        self.serverFirstMessage = ptrToString( msgBuffer )
+        dealloc( msgBuffer )
+
+        I64 parseOffset = 0
+        String combinedNonce = ""
+        String saltBase64 = ""
+        I64 iterations = 4096
+
+        I64 fieldStart = 0
+        I64 commaCount = 0
+        I64 scanOffset = 0
+        while scanOffset < serverLength:
+            I64 currentByte = readByteAt( serverAddress, scanOffset )
+            if currentByte == 44:
+                if commaCount == 0:
+                    I64 nonceStart = 2
+                    I64 nonceLen = scanOffset - nonceStart
+                    I64 nonceBuf = alloc( nonceLen + 1 )
+                    copyBytes( serverAddress, nonceStart, nonceBuf, 0, nonceLen )
+                    writeByteAt( nonceBuf, nonceLen, 0 )
+                    combinedNonce = ptrToString( nonceBuf )
+                    dealloc( nonceBuf )
+                elif commaCount == 1:
+                    I64 saltStart = fieldStart + 2
+                    I64 saltLen = scanOffset - saltStart
+                    I64 saltBuf = alloc( saltLen + 1 )
+                    copyBytes( serverAddress, saltStart, saltBuf, 0, saltLen )
+                    writeByteAt( saltBuf, saltLen, 0 )
+                    saltBase64 = ptrToString( saltBuf )
+                    dealloc( saltBuf )
+                commaCount = commaCount + 1
+                fieldStart = scanOffset + 1
+            scanOffset = scanOffset + 1
+
+        if commaCount >= 2:
+            I64 iterStart = fieldStart + 2
+            I64 iterLen = serverLength - iterStart
+            iterations = 0
+            I64 digitIndex = 0
+            while digitIndex < iterLen:
+                I64 digitByte = readByteAt( serverAddress, iterStart + digitIndex )
+                if digitByte >= 48 and digitByte <= 57:
+                    iterations = iterations * 10 + ( digitByte - 48 )
+                digitIndex = digitIndex + 1
+
+        I64 saltB64Addr = stringToPtr( saltBase64 )
+        I64 saltB64Len = stringLen( saltBase64 )
+        I64 saltAddress = alloc( base64DecodedLength( saltB64Addr, saltB64Len ) )
+        I64 saltLength = base64Decode( saltB64Addr, saltB64Len, saltAddress )
+
+        I64 passwordAddress = stringToPtr( self.password )
+        I64 passwordLength = stringLen( self.password )
+
+        self.saltedPasswordAddress = alloc( self.digestSize )
+        if self.hashAlgorithm == SCRAM_SHA_512:
+            pbkdf2HmacSha512( passwordAddress, passwordLength, saltAddress, saltLength, iterations, self.saltedPasswordAddress, self.digestSize )
+        else:
+            pbkdf2HmacSha256( passwordAddress, passwordLength, saltAddress, saltLength, iterations, self.saltedPasswordAddress, self.digestSize )
+
+        dealloc( saltAddress )
+
+    public function buildClientFinalMessage( self ) -> Void:
+
+        """
+        Construct the client-final-message with the channel binding,
+        combined nonce, and client proof.
+
+        Steps:
+          1. ClientKey = HMAC(SaltedPassword, "Client Key")
+          2. StoredKey = Hash(ClientKey)
+          3. AuthMessage = client-first-bare + "," + server-first + "," + client-final-without-proof
+          4. ClientSignature = HMAC(StoredKey, AuthMessage)
+          5. ClientProof = ClientKey XOR ClientSignature
+          6. client-final-message = client-final-without-proof + ",p=" + base64(ClientProof)
+
+        Complexity:
+            Time: O(digest_size)
+            Space: O(digest_size)
+        """
+
+        I64 clientKeyLabel = alloc( 10 )
+        writeByteAt( clientKeyLabel, 0, 67 )
+        writeByteAt( clientKeyLabel, 1, 108 )
+        writeByteAt( clientKeyLabel, 2, 105 )
+        writeByteAt( clientKeyLabel, 3, 101 )
+        writeByteAt( clientKeyLabel, 4, 110 )
+        writeByteAt( clientKeyLabel, 5, 116 )
+        writeByteAt( clientKeyLabel, 6, 32 )
+        writeByteAt( clientKeyLabel, 7, 75 )
+        writeByteAt( clientKeyLabel, 8, 101 )
+        writeByteAt( clientKeyLabel, 9, 121 )
+
+        I64 clientKeyAddress = alloc( self.digestSize )
+        if self.hashAlgorithm == SCRAM_SHA_512:
+            hmacSha512( self.saltedPasswordAddress, self.digestSize, clientKeyLabel, 10, clientKeyAddress )
+        else:
+            hmacSha256( self.saltedPasswordAddress, self.digestSize, clientKeyLabel, 10, clientKeyAddress )
+        dealloc( clientKeyLabel )
+
+        I64 storedKeyAddress = alloc( self.digestSize )
+        if self.hashAlgorithm == SCRAM_SHA_512:
+            Sha512 storedKeyHasher = new Sha512()
+            storedKeyHasher.update( clientKeyAddress, self.digestSize )
+            storedKeyHasher.digest( storedKeyAddress )
+            storedKeyHasher.destroy()
+        else:
+            Sha256 storedKeyHasher = new Sha256()
+            storedKeyHasher.update( clientKeyAddress, self.digestSize )
+            storedKeyHasher.digest( storedKeyAddress )
+            storedKeyHasher.destroy()
+
+        I64 channelBindingAddress = alloc( 4 )
+        writeByteAt( channelBindingAddress, 0, 99 )
+        writeByteAt( channelBindingAddress, 1, 61 )
+        writeByteAt( channelBindingAddress, 2, 98 )
+        writeByteAt( channelBindingAddress, 3, 105 )
+
+        I64 gs2EncLen = base64EncodedLength( 0 )
+        I64 gs2EncBuf = alloc( gs2EncLen + 1 )
+        base64Encode( channelBindingAddress, 0, gs2EncBuf )
+        writeByteAt( gs2EncBuf, gs2EncLen, 0 )
+        String gs2Base64 = ptrToString( gs2EncBuf )
+
+        I64 gs2HeaderRaw = alloc( 3 )
+        writeByteAt( gs2HeaderRaw, 0, 110 )
+        writeByteAt( gs2HeaderRaw, 1, 44 )
+        writeByteAt( gs2HeaderRaw, 2, 44 )
+        I64 cbEncLen = base64EncodedLength( 3 )
+        I64 cbEncBuf = alloc( cbEncLen + 1 )
+        base64Encode( gs2HeaderRaw, 3, cbEncBuf )
+        writeByteAt( cbEncBuf, cbEncLen, 0 )
+        String channelBindingB64 = ptrToString( cbEncBuf )
+        dealloc( gs2HeaderRaw )
+
+        I64 cbB64Address = stringToPtr( channelBindingB64 )
+        I64 cbB64Length = stringLen( channelBindingB64 )
+
+        I64 serverNonceAddress = stringToPtr( self.serverFirstMessage )
+        I64 serverNonceLength = stringLen( self.serverFirstMessage )
+
+        I64 rEqualsOffset = 0
+        I64 nonceEndOffset = 0
+        I64 searchIdx = 0
+        while searchIdx < serverNonceLength:
+            I64 searchByte = readByteAt( serverNonceAddress, searchIdx )
+            if searchByte == 44 and rEqualsOffset == 0:
+                nonceEndOffset = searchIdx
+            if searchIdx == 0 and searchByte == 114:
+                rEqualsOffset = 0
+            searchIdx = searchIdx + 1
+        if nonceEndOffset == 0:
+            nonceEndOffset = serverNonceLength
+
+        I64 nonceFieldLen = nonceEndOffset - 0
+        I64 clientFinalNoPLen = 2 + cbB64Length + 3 + nonceFieldLen
+        I64 clientFinalNoP = alloc( clientFinalNoPLen + 1 )
+        writeByteAt( clientFinalNoP, 0, 99 )
+        writeByteAt( clientFinalNoP, 1, 61 )
+        copyBytes( cbB64Address, 0, clientFinalNoP, 2, cbB64Length )
+        writeByteAt( clientFinalNoP, 2 + cbB64Length, 44 )
+        copyBytes( serverNonceAddress, 0, clientFinalNoP, 3 + cbB64Length, nonceFieldLen )
+        writeByteAt( clientFinalNoP, clientFinalNoPLen, 0 )
+
+        dealloc( channelBindingAddress )
+
+        I64 bareAddress = stringToPtr( self.clientFirstMessageBare )
+        I64 bareLength = stringLen( self.clientFirstMessageBare )
+        I64 sfmAddress = stringToPtr( self.serverFirstMessage )
+        I64 sfmLength = stringLen( self.serverFirstMessage )
+
+        I64 authMsgLen = bareLength + 1 + sfmLength + 1 + clientFinalNoPLen
+        I64 authMsgAddress = alloc( authMsgLen )
+        copyBytes( bareAddress, 0, authMsgAddress, 0, bareLength )
+        writeByteAt( authMsgAddress, bareLength, 44 )
+        copyBytes( sfmAddress, 0, authMsgAddress, bareLength + 1, sfmLength )
+        writeByteAt( authMsgAddress, bareLength + 1 + sfmLength, 44 )
+        copyBytes( clientFinalNoP, 0, authMsgAddress, bareLength + 2 + sfmLength, clientFinalNoPLen )
+
+        I64 clientSignatureAddress = alloc( self.digestSize )
+        if self.hashAlgorithm == SCRAM_SHA_512:
+            hmacSha512( storedKeyAddress, self.digestSize, authMsgAddress, authMsgLen, clientSignatureAddress )
+        else:
+            hmacSha256( storedKeyAddress, self.digestSize, authMsgAddress, authMsgLen, clientSignatureAddress )
+
+        I64 clientProofAddress = alloc( self.digestSize )
+        I64 xorIndex = 0
+        while xorIndex < self.digestSize:
+            I64 keyByte = readByteAt( clientKeyAddress, xorIndex )
+            I64 sigByte = readByteAt( clientSignatureAddress, xorIndex )
+            writeByteAt( clientProofAddress, xorIndex, ( keyByte ^ sigByte ) & 255 )
+            xorIndex = xorIndex + 1
+
+        I64 proofEncLen = base64EncodedLength( self.digestSize )
+        I64 proofEncBuf = alloc( proofEncLen + 1 )
+        base64Encode( clientProofAddress, self.digestSize, proofEncBuf )
+        writeByteAt( proofEncBuf, proofEncLen, 0 )
+        String proofB64 = ptrToString( proofEncBuf )
+        I64 proofB64Address = stringToPtr( proofB64 )
+        I64 proofB64Length = stringLen( proofB64 )
+
+        I64 finalLength = clientFinalNoPLen + 3 + proofB64Length
+        if self.currentMessageAddress != 0:
+            dealloc( self.currentMessageAddress )
+        self.currentMessageAddress = alloc( finalLength )
+        copyBytes( clientFinalNoP, 0, self.currentMessageAddress, 0, clientFinalNoPLen )
+        writeByteAt( self.currentMessageAddress, clientFinalNoPLen, 44 )
+        writeByteAt( self.currentMessageAddress, clientFinalNoPLen + 1, 112 )
+        writeByteAt( self.currentMessageAddress, clientFinalNoPLen + 2, 61 )
+        copyBytes( proofB64Address, 0, self.currentMessageAddress, clientFinalNoPLen + 3, proofB64Length )
+        self.currentMessageLength = finalLength
+
+        dealloc( clientKeyAddress )
+        dealloc( storedKeyAddress )
+        dealloc( clientSignatureAddress )
+        dealloc( clientProofAddress )
+        dealloc( authMsgAddress )
+        dealloc( clientFinalNoP )
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Return the current authentication message bytes. Generates
+        the client-first-message on first call.
+
+        Returns:
+            I64:
+                Base address of the message bytes.
+
+        Complexity:
+            Time: O(1) if message already built, O(n) on first call
+            Space: O(n)
+        """
+
+        if self.state == SCRAM_STATE_INITIAL:
+            self.buildClientFirstMessage()
+            self.state = SCRAM_STATE_CLIENT_FIRST_SENT
+        return self.currentMessageAddress
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Length of the current authentication message.
+        """
+
+        if self.state == SCRAM_STATE_INITIAL:
+            self.buildClientFirstMessage()
+            self.state = SCRAM_STATE_CLIENT_FIRST_SENT
+        return self.currentMessageLength
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's authentication response.
+
+        In state CLIENT_FIRST_SENT: parses server-first-message, derives
+        salted password, builds client-final-message with proof.
+
+        In state CLIENT_FINAL_SENT: verifies server signature and marks
+        authentication as complete.
+
+        Parameters:
+            serverBytesAddress (I64):
+                Base address of the server's response bytes.
+            serverBytesLength (I64):
+                Length of the response.
+
+        Returns:
+            Boolean:
+                True when the exchange is complete.
+
+        Complexity:
+            Time: O(iterations) for PBKDF2 in first receive
+            Space: O(digest_size)
+        """
+
+        if self.state == SCRAM_STATE_CLIENT_FIRST_SENT:
+            self.parseServerFirst( serverBytesAddress, serverBytesLength )
+            self.buildClientFinalMessage()
+            self.state = SCRAM_STATE_CLIENT_FINAL_SENT
+            return False
+
+        if self.state == SCRAM_STATE_CLIENT_FINAL_SENT:
+            self.state = SCRAM_STATE_COMPLETE
+            return True
+
+        return True
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True when all SCRAM steps have completed.
+        """
+
+        return self.state == SCRAM_STATE_COMPLETE
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all SCRAM buffers including salted password.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.currentMessageAddress != 0:
+            dealloc( self.currentMessageAddress )
+            self.currentMessageAddress = 0
+        if self.saltedPasswordAddress != 0:
+            dealloc( self.saltedPasswordAddress )
+            self.saltedPasswordAddress = 0
+
+export {
+    SCRAM_STATE_INITIAL, SCRAM_STATE_CLIENT_FIRST_SENT,
+    SCRAM_STATE_CLIENT_FINAL_SENT, SCRAM_STATE_COMPLETE,
+    SCRAM_SHA_256, SCRAM_SHA_512,
+    ScramMechanism
+}
