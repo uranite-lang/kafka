@@ -1,0 +1,189 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/sasl-authenticate.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka SaslAuthenticate request/response (API key 36). Carries the
+# opaque SASL authentication bytes between client and broker. Each
+# SASL mechanism (PLAIN, SCRAM, OAUTHBEARER, etc.) defines its own
+# byte format within the auth_bytes field.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.sasl_authenticate
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import writeByteAt, readByteAt
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeBytes, readBytes,
+    readString, readNullableString,
+    writeTaggedFields, skipTaggedFields,
+    writeCompactNullableBytes, readCompactBytes
+}
+
+public class SaslAuthenticateRequest:
+
+    """
+    Kafka SaslAuthenticate request. Wraps opaque SASL authentication
+    bytes for transport over the Kafka wire protocol.
+    """
+
+    public I64 authBytesAddress
+    public I64 authBytesLength
+    public I64 apiVersion
+
+    public function SaslAuthenticateRequest( self, I64 authBytesAddress, I64 authBytesLength, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            authBytesAddress (I64):
+                Base address of the authentication bytes.
+            authBytesLength (I64):
+                Length of the authentication bytes.
+            apiVersion (I64):
+                API version for encoding format.
+        """
+
+        self.authBytesAddress = authBytesAddress
+        self.authBytesLength = authBytesLength
+        self.apiVersion = apiVersion
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the SaslAuthenticate request body.
+
+        v0-v1 (non-flexible): auth_bytes as Bytes (I32 length + data).
+        v2+ (flexible): auth_bytes as CompactBytes + tagged_fields.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is authBytesLength
+            Space: O(1)
+        """
+
+        if self.apiVersion >= 2:
+            writeCompactNullableBytes( buffer, self.authBytesAddress, self.authBytesLength )
+            writeTaggedFields( buffer )
+        else:
+            writeBytes( buffer, self.authBytesAddress, self.authBytesLength )
+
+public class SaslAuthenticateResponse:
+
+    """
+    Decoded SaslAuthenticate response containing the error code,
+    optional error message, and the server's authentication response bytes.
+    """
+
+    public I64 errorCode
+    public ?String errorMessage
+    public I64 authBytesAddress
+    public I64 authBytesLength
+    public I64 sessionLifetimeMs
+
+    public function SaslAuthenticateResponse( self ) -> Void:
+
+        """
+        Construct an empty SaslAuthenticate response.
+        """
+
+        self.errorCode = 0
+        self.errorMessage = None
+        self.authBytesAddress = 0
+        self.authBytesLength = 0
+        self.sessionLifetimeMs = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a SaslAuthenticate response from the buffer.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded response.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(n) where n is auth bytes length
+            Space: O(n)
+        """
+
+        self.errorCode = buffer.getI16()
+
+        if apiVersion >= 2:
+            I64 errorMsgLength = buffer.getUnsignedVarI32()
+            if errorMsgLength > 1:
+                I64 msgLength = errorMsgLength - 1
+                I64 msgBuffer = alloc( msgLength + 1 )
+                buffer.getBytes( msgBuffer, msgLength )
+                writeByteAt( msgBuffer, msgLength, 0 )
+                self.errorMessage = ptrToString( msgBuffer )
+                dealloc( msgBuffer )
+            elif errorMsgLength == 0:
+                self.errorMessage = None
+            else:
+                self.errorMessage = ""
+        else:
+            self.errorMessage = readNullableString( buffer )
+
+        if apiVersion >= 2:
+            I64 authBytesEncodedLength = buffer.getUnsignedVarI32()
+            if authBytesEncodedLength == 0:
+                self.authBytesLength = 0
+                self.authBytesAddress = 0
+            else:
+                self.authBytesLength = authBytesEncodedLength - 1
+                if self.authBytesLength > 0:
+                    self.authBytesAddress = alloc( self.authBytesLength )
+                    buffer.getBytes( self.authBytesAddress, self.authBytesLength )
+        else:
+            I64 dataLength = buffer.getI32()
+            if dataLength > 0:
+                self.authBytesLength = dataLength
+                self.authBytesAddress = alloc( dataLength )
+                buffer.getBytes( self.authBytesAddress, dataLength )
+            else:
+                self.authBytesLength = 0
+                self.authBytesAddress = 0
+
+        if apiVersion >= 1:
+            self.sessionLifetimeMs = buffer.getI64()
+
+        if apiVersion >= 2:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate authentication response bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.authBytesAddress != 0:
+            dealloc( self.authBytesAddress )
+            self.authBytesAddress = 0
+
+export {
+    SaslAuthenticateRequest,
+    SaslAuthenticateResponse
+}
