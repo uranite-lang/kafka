@@ -1,0 +1,241 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/sensor.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Sensor collects measured values and feeds them to registered Stats.
+# Sensors form a hierarchy — recording a value on a child sensor also
+# records it on parent sensors. Quota enforcement checks all stats
+# after each recording.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.sensor
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from metrics.metric-config import MetricConfig
+from metrics.stat import Stat
+from metrics.kafka-metric import KafkaMetric
+
+const I64 MAX_STATS = 32
+const I64 MAX_METRICS = 32
+const I64 MAX_PARENTS = 4
+
+public class Sensor:
+
+    """
+    A named sensor that records values and distributes them to
+    registered statistics. Parent sensors receive the same values
+    for hierarchical metric aggregation.
+    """
+
+    public String name
+    protect Spinlock recordLock
+    protect I64 statCount
+    protect I64 statsAddress
+    protect I64 metricCount
+    protect I64 metricsAddress
+    protect I64 parentCount
+    protect I64 parentsAddress
+    protect I64 lastRecordTimeMs
+
+    public function Sensor( self, String name ) -> Void:
+
+        """
+        Parameters:
+            name (String):
+                Sensor name for identification in the registry.
+        """
+
+        self.name = name
+        self.recordLock = new Spinlock()
+        self.statCount = 0
+        self.statsAddress = alloc( MAX_STATS * 8 )
+        self.metricCount = 0
+        self.metricsAddress = alloc( MAX_METRICS * 8 )
+        self.parentCount = 0
+        self.parentsAddress = alloc( MAX_PARENTS * 8 )
+        self.lastRecordTimeMs = 0
+
+    public function addStat( self, Stat stat ) -> Void:
+
+        """
+        Register a statistic to receive recorded values.
+
+        Parameters:
+            stat (Stat):
+                The statistic to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.statCount >= MAX_STATS:
+            return
+        I64 statPtr = addressof stat
+        I64 slot = self.statsAddress + self.statCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" statPtr ) : clobber( "memory" )
+        self.statCount = self.statCount + 1
+
+    public function addMetric( self, KafkaMetric metric ) -> Void:
+
+        """
+        Register a metric associated with this sensor for quota checking.
+
+        Parameters:
+            metric (KafkaMetric):
+                The metric to register.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.metricCount >= MAX_METRICS:
+            return
+        I64 metricPtr = addressof metric
+        I64 slot = self.metricsAddress + self.metricCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" metricPtr ) : clobber( "memory" )
+        self.metricCount = self.metricCount + 1
+
+    public function addParent( self, Sensor parentSensor ) -> Void:
+
+        """
+        Add a parent sensor that receives all values recorded here.
+
+        Parameters:
+            parentSensor (Sensor):
+                The parent sensor.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.parentCount >= MAX_PARENTS:
+            return
+        I64 parentPtr = addressof parentSensor
+        I64 slot = self.parentsAddress + self.parentCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" parentPtr ) : clobber( "memory" )
+        self.parentCount = self.parentCount + 1
+
+    public function record( self, I64 value, I64 currentTimeMs, MetricConfig config ) -> Void:
+
+        """
+        Record a value to all registered stats and propagate to parents.
+
+        Parameters:
+            value (I64):
+                The value to record (scaled by 1000 for fixed-point).
+            currentTimeMs (I64):
+                Current time in milliseconds.
+            config (MetricConfig):
+                Configuration for the recording.
+
+        Complexity:
+            Time: O(s + p) where s=stats, p=parents
+            Space: O(1)
+        """
+
+        self.recordLock.acquire()
+        self.lastRecordTimeMs = currentTimeMs
+
+        I64 statIndex = 0
+        while statIndex < self.statCount:
+            I64 slot = self.statsAddress + statIndex * 8
+            I64 statPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" statPtr ) : input( "r" slot ) : clobber()
+            ?Stat stat = None
+            asm volatile "movq $1, $0" : output( "=r" stat ) : input( "r" statPtr ) : clobber()
+            if stat is not None:
+                stat.record( config, value, currentTimeMs )
+            statIndex = statIndex + 1
+
+        self.recordLock.release()
+
+        I64 parentIndex = 0
+        while parentIndex < self.parentCount:
+            I64 slot = self.parentsAddress + parentIndex * 8
+            I64 parentPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" parentPtr ) : input( "r" slot ) : clobber()
+            ?Sensor parentSensor = None
+            asm volatile "movq $1, $0" : output( "=r" parentSensor ) : input( "r" parentPtr ) : clobber()
+            parentSensor.record( value, currentTimeMs, config )
+            parentIndex = parentIndex + 1
+
+    public function checkQuotas( self, I64 currentTimeMs ) -> Boolean:
+
+        """
+        Check all registered metrics against their quota configurations.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            Boolean:
+                True if all quotas are satisfied, False if any violated.
+
+        Complexity:
+            Time: O(m) where m is metricCount
+            Space: O(1)
+        """
+
+        I64 metricIndex = 0
+        while metricIndex < self.metricCount:
+            I64 slot = self.metricsAddress + metricIndex * 8
+            I64 metricPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" metricPtr ) : input( "r" slot ) : clobber()
+            ?KafkaMetric metric = None
+            asm volatile "movq $1, $0" : output( "=r" metric ) : input( "r" metricPtr ) : clobber()
+            ?MetricConfig config = None
+            asm volatile "movq $1, $0" : output( "=r" config ) : input( "r" metric.config ) : clobber()
+
+            if config.hasQuota:
+                I64 measuredValue = metric.value( currentTimeMs )
+                if config.quotaIsUpper:
+                    if measuredValue > config.quotaBound:
+                        return False
+                else:
+                    if measuredValue < config.quotaBound:
+                        return False
+            metricIndex = metricIndex + 1
+
+        return True
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release sensor storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.statsAddress != 0:
+            dealloc( self.statsAddress )
+            self.statsAddress = 0
+        if self.metricsAddress != 0:
+            dealloc( self.metricsAddress )
+            self.metricsAddress = 0
+        if self.parentsAddress != 0:
+            dealloc( self.parentsAddress )
+            self.parentsAddress = 0
+
+export {
+    Sensor
+}
