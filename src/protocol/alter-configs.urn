@@ -1,0 +1,439 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/alter-configs.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka AlterConfigs API (key 33). Updates configuration entries for
+# specified resources (topics, brokers). This is a full-replacement
+# operation — unspecified configs revert to defaults.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.alterconfigs
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeCompactString, readCompactString,
+    writeCompactNullableString, readCompactNullableString,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class AlterConfigEntry:
+
+    """
+    A single configuration entry to alter: key name and new value.
+    """
+
+    public String configName
+    public String configValue
+
+    public function AlterConfigEntry( self, String configName, String configValue ) -> Void:
+
+        """
+        Parameters:
+            configName (String):
+                Configuration key name.
+            configValue (String):
+                New value for this config key.
+        """
+
+        self.configName = configName
+        self.configValue = configValue
+
+public class AlterConfigResource:
+
+    """
+    A resource with configuration entries to alter.
+    """
+
+    public I64 resourceType
+    public String resourceName
+    public I64 entryCount
+    public I64 entryCapacity
+    public I64 entriesAddress
+
+    public function AlterConfigResource( self, I64 resourceType, String resourceName ) -> Void:
+
+        """
+        Parameters:
+            resourceType (I64):
+                Resource type (2=topic, 4=broker).
+            resourceName (String):
+                Resource name.
+        """
+
+        self.resourceType = resourceType
+        self.resourceName = resourceName
+        self.entryCount = 0
+        self.entryCapacity = 8
+        self.entriesAddress = alloc( self.entryCapacity * 8 )
+
+    public function addEntry( self, String configName, String configValue ) -> Void:
+
+        """
+        Add a config entry to this resource.
+
+        Parameters:
+            configName (String):
+                Configuration key.
+            configValue (String):
+                Configuration value.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.entryCount >= self.entryCapacity:
+            I64 newCapacity = self.entryCapacity * 2
+            I64 newAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.entryCount:
+                I64 srcSlot = self.entriesAddress + copyIndex * 8
+                I64 dstSlot = newAddress + copyIndex * 8
+                I64 entryPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryPtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" entryPtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.entriesAddress )
+            self.entriesAddress = newAddress
+            self.entryCapacity = newCapacity
+
+        AlterConfigEntry entry = new AlterConfigEntry( configName, configValue )
+        I64 entryPtr = addressof entry
+        I64 slot = self.entriesAddress + self.entryCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" entryPtr ) : clobber( "memory" )
+        self.entryCount = self.entryCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release entry array.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.entriesAddress != 0:
+            dealloc( self.entriesAddress )
+            self.entriesAddress = 0
+
+public class AlterConfigsRequest:
+
+    """
+    AlterConfigs API request (key 33).
+    """
+
+    public I64 apiVersion
+    public I64 resourceCount
+    public I64 resourceCapacity
+    public I64 resourcesAddress
+    public Boolean validateOnly
+
+    public function AlterConfigsRequest( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version (0-2).
+        """
+
+        self.apiVersion = apiVersion
+        self.resourceCount = 0
+        self.resourceCapacity = 4
+        self.resourcesAddress = alloc( self.resourceCapacity * 8 )
+        self.validateOnly = False
+
+    public function addResource( self, AlterConfigResource resource ) -> Void:
+
+        """
+        Add a resource with its config entries.
+
+        Parameters:
+            resource (AlterConfigResource):
+                The resource to add.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.resourceCount >= self.resourceCapacity:
+            I64 newCapacity = self.resourceCapacity * 2
+            I64 newAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.resourceCount:
+                I64 srcSlot = self.resourcesAddress + copyIndex * 8
+                I64 dstSlot = newAddress + copyIndex * 8
+                I64 resPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" resPtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" resPtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.resourcesAddress )
+            self.resourcesAddress = newAddress
+            self.resourceCapacity = newCapacity
+
+        I64 resourcePtr = addressof resource
+        I64 slot = self.resourcesAddress + self.resourceCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" resourcePtr ) : clobber( "memory" )
+        self.resourceCount = self.resourceCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the AlterConfigs request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(r * e) where r=resources, e=entries per resource
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 2
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.resourceCount )
+        else:
+            writeArrayLength( buffer, self.resourceCount )
+
+        I64 resourceIndex = 0
+        while resourceIndex < self.resourceCount:
+            I64 slot = self.resourcesAddress + resourceIndex * 8
+            I64 resPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" resPtr ) : input( "r" slot ) : clobber()
+            ?AlterConfigResource resource = None
+            asm volatile "movq $1, $0" : output( "=r" resource ) : input( "r" resPtr ) : clobber()
+
+            buffer.putI8( resource.resourceType )
+
+            if flexible:
+                writeCompactString( buffer, resource.resourceName )
+            else:
+                writeString( buffer, resource.resourceName )
+
+            if flexible:
+                writeCompactArrayLength( buffer, resource.entryCount )
+            else:
+                writeArrayLength( buffer, resource.entryCount )
+
+            I64 entryIndex = 0
+            while entryIndex < resource.entryCount:
+                I64 entrySlot = resource.entriesAddress + entryIndex * 8
+                I64 entryPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryPtr ) : input( "r" entrySlot ) : clobber()
+                ?AlterConfigEntry entry = None
+                asm volatile "movq $1, $0" : output( "=r" entry ) : input( "r" entryPtr ) : clobber()
+
+                if flexible:
+                    writeCompactString( buffer, entry.configName )
+                    writeCompactNullableString( buffer, entry.configValue )
+                else:
+                    writeString( buffer, entry.configName )
+                    writeNullableString( buffer, entry.configValue )
+
+                if flexible:
+                    writeTaggedFields( buffer )
+                entryIndex = entryIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            resourceIndex = resourceIndex + 1
+
+        if self.validateOnly:
+            buffer.putI8( 1 )
+        else:
+            buffer.putI8( 0 )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release resources array.
+
+        Complexity:
+            Time: O(r)
+            Space: O(1)
+        """
+
+        if self.resourcesAddress != 0:
+            I64 resourceIndex = 0
+            while resourceIndex < self.resourceCount:
+                I64 slot = self.resourcesAddress + resourceIndex * 8
+                I64 resPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" resPtr ) : input( "r" slot ) : clobber()
+                ?AlterConfigResource resource = None
+                asm volatile "movq $1, $0" : output( "=r" resource ) : input( "r" resPtr ) : clobber()
+                resource.destroy()
+                resourceIndex = resourceIndex + 1
+            dealloc( self.resourcesAddress )
+            self.resourcesAddress = 0
+
+public class AlterConfigResult:
+
+    """
+    Per-resource result from AlterConfigs response.
+    """
+
+    public I64 errorCode
+    public String errorMessage
+    public I64 resourceType
+    public String resourceName
+
+    public function AlterConfigResult( self ) -> Void:
+
+        """
+        Construct empty result populated by decode.
+        """
+
+        self.errorCode = 0
+        self.errorMessage = ""
+        self.resourceType = 0
+        self.resourceName = ""
+
+public class AlterConfigsResponse:
+
+    """
+    AlterConfigs API response. Contains per-resource results.
+    """
+
+    public I64 apiVersion
+    public I64 throttleTimeMs
+    public I64 resultCount
+    public I64 resultsAddress
+
+    public function AlterConfigsResponse( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for decoding.
+        """
+
+        self.apiVersion = apiVersion
+        self.throttleTimeMs = 0
+        self.resultCount = 0
+        self.resultsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Decode an AlterConfigs response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+
+        Complexity:
+            Time: O(r) where r is resource count
+            Space: O(r)
+        """
+
+        Boolean flexible = self.apiVersion >= 2
+
+        self.throttleTimeMs = buffer.getI32()
+
+        if flexible:
+            self.resultCount = readCompactArrayLength( buffer )
+        else:
+            self.resultCount = readArrayLength( buffer )
+
+        if self.resultCount > 0:
+            self.resultsAddress = alloc( self.resultCount * 8 )
+            I64 resultIndex = 0
+            while resultIndex < self.resultCount:
+                AlterConfigResult result = new AlterConfigResult()
+                result.errorCode = buffer.getI16()
+
+                if flexible:
+                    result.errorMessage = readCompactNullableString( buffer )
+                else:
+                    result.errorMessage = readNullableString( buffer )
+
+                result.resourceType = buffer.getI8()
+
+                if flexible:
+                    result.resourceName = readCompactString( buffer )
+                else:
+                    result.resourceName = readString( buffer )
+
+                if flexible:
+                    skipTaggedFields( buffer )
+
+                I64 resultPtr = addressof result
+                I64 resultSlot = self.resultsAddress + resultIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" resultSlot, "r" resultPtr ) : clobber( "memory" )
+                resultIndex = resultIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function getResult( self, I64 resultIndex ) -> AlterConfigResult:
+
+        """
+        Retrieve a per-resource result by index.
+
+        Parameters:
+            resultIndex (I64):
+                Zero-based index.
+
+        Returns:
+            AlterConfigResult:
+                The result at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 resultSlot = self.resultsAddress + resultIndex * 8
+        I64 resultPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" resultPtr ) : input( "r" resultSlot ) : clobber()
+        ?AlterConfigResult result = None
+        asm volatile "movq $1, $0" : output( "=r" result ) : input( "r" resultPtr ) : clobber()
+        return result
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release response resources.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.resultsAddress != 0:
+            dealloc( self.resultsAddress )
+            self.resultsAddress = 0
+
+export {
+    AlterConfigEntry,
+    AlterConfigResource,
+    AlterConfigsRequest,
+    AlterConfigResult,
+    AlterConfigsResponse
+}
