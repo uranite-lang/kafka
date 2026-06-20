@@ -1,0 +1,88 @@
+package testing
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, readString,
+    writeBoolean, readBoolean,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+from uranite.testing.assertions import {
+    assertEqualI64, assertEqualStr, assertTrue, assertFalse
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Protocol Types Tests ===" )
+
+    BinaryBuffer buffer = new BinaryBuffer( 512 )
+
+    writeString( buffer, "hello" )
+    buffer.flip()
+    String readValue = readString( buffer )
+    assertEqualStr( "hello", readValue, "writeString/readString hello" )
+    putsln( "String OK" )
+
+    buffer.reset()
+    writeString( buffer, "" )
+    buffer.flip()
+    String emptyStr = readString( buffer )
+    assertEqualStr( "", emptyStr, "empty string round-trip" )
+    putsln( "empty String OK" )
+
+    buffer.reset()
+    writeBoolean( buffer, True )
+    buffer.flip()
+    Boolean readBool = readBoolean( buffer )
+    assertTrue( readBool, "writeBoolean True" )
+    putsln( "Boolean True OK" )
+
+    buffer.reset()
+    writeBoolean( buffer, False )
+    buffer.flip()
+    Boolean readBoolFalse = readBoolean( buffer )
+    assertFalse( readBoolFalse, "writeBoolean False" )
+    putsln( "Boolean False OK" )
+
+    buffer.reset()
+    writeArrayLength( buffer, 10 )
+    buffer.flip()
+    I64 arrayLen = readArrayLength( buffer )
+    assertEqualI64( 10, arrayLen, "array length 10" )
+    putsln( "ArrayLength OK" )
+
+    buffer.reset()
+    writeArrayLength( buffer, 0 )
+    buffer.flip()
+    I64 emptyArrayLen = readArrayLength( buffer )
+    assertEqualI64( 0, emptyArrayLen, "array length 0" )
+    putsln( "ArrayLength 0 OK" )
+
+    buffer.reset()
+    writeCompactArrayLength( buffer, 5 )
+    buffer.flip()
+    I64 compactLen = readCompactArrayLength( buffer )
+    assertEqualI64( 5, compactLen, "compact array length 5" )
+    putsln( "CompactArrayLength OK" )
+
+    buffer.reset()
+    writeString( buffer, "first" )
+    writeString( buffer, "second" )
+    writeBoolean( buffer, True )
+    writeArrayLength( buffer, 3 )
+    buffer.flip()
+    String firstStr = readString( buffer )
+    String secondStr = readString( buffer )
+    Boolean boolVal = readBoolean( buffer )
+    I64 arrLen = readArrayLength( buffer )
+    assertEqualStr( "first", firstStr, "multi-field first" )
+    assertEqualStr( "second", secondStr, "multi-field second" )
+    assertTrue( boolVal, "multi-field bool" )
+    assertEqualI64( 3, arrLen, "multi-field array len" )
+    putsln( "multi-field sequential OK" )
+
+    buffer.destroy()
+
+    putsln( "=== All Kafka Protocol Types Tests Passed ===" )
+    return 0
