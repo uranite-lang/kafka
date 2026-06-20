@@ -1,0 +1,306 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/sync-group.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka SyncGroup request/response (API key 14). The group leader sends
+# partition assignments to the coordinator, which distributes them to
+# all group members. Non-leaders send an empty assignment list.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.sync_group
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen
+from protocol.types import {
+    writeString, readString,
+    writeBytes, readBytes,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactBytes, readCompactBytes,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class SyncGroupAssignment:
+
+    """
+    A single member's partition assignment in a SyncGroup request.
+    Only sent by the group leader.
+    """
+
+    public String memberId
+    public I64 assignmentAddress
+    public I64 assignmentLength
+
+    public function SyncGroupAssignment( self, String memberId, I64 assignmentAddress, I64 assignmentLength ) -> Void:
+
+        """
+        Parameters:
+            memberId (String):
+                The member ID receiving this assignment.
+            assignmentAddress (I64):
+                Base address of the serialized assignment bytes.
+            assignmentLength (I64):
+                Length of the assignment in bytes.
+        """
+
+        self.memberId = memberId
+        self.assignmentAddress = assignmentAddress
+        self.assignmentLength = assignmentLength
+
+public class SyncGroupRequest:
+
+    """
+    Kafka SyncGroup request. The leader sends member assignments;
+    followers send an empty list. All members receive their assignment
+    in the response.
+    """
+
+    public I64 apiVersion
+    public String groupId
+    public I64 generationId
+    public String memberId
+    public ?String groupInstanceId
+    public String protocolType
+    public String protocolName
+    public I64 assignmentCount
+    public I64 assignmentsAddress
+
+    public function SyncGroupRequest( self, I64 apiVersion, String groupId, I64 generationId, String memberId ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            groupId (String):
+                The consumer group ID.
+            generationId (I64):
+                The current group generation.
+            memberId (String):
+                This member's ID.
+        """
+
+        self.apiVersion = apiVersion
+        self.groupId = groupId
+        self.generationId = generationId
+        self.memberId = memberId
+        self.groupInstanceId = None
+        self.protocolType = ""
+        self.protocolName = ""
+        self.assignmentCount = 0
+        self.assignmentsAddress = alloc( 64 )
+
+    public function addAssignment( self, SyncGroupAssignment assignment ) -> Void:
+
+        """
+        Add a member assignment (leader only).
+
+        Parameters:
+            assignment (SyncGroupAssignment):
+                The assignment to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 assignPtr = addressof assignment
+        I64 slotAddress = self.assignmentsAddress + self.assignmentCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" assignPtr ) : clobber( "memory" )
+        self.assignmentCount = self.assignmentCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the SyncGroup request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is total assignment bytes
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 4
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.groupId )
+
+        buffer.putI32( self.generationId )
+
+        if flexible:
+            writeCompactString( buffer, self.memberId )
+        else:
+            writeString( buffer, self.memberId )
+
+        if self.apiVersion >= 3:
+            if flexible:
+                if self.groupInstanceId is None:
+                    buffer.putUnsignedVarI32( 0 )
+                else:
+                    writeCompactString( buffer, self.groupInstanceId )
+            else:
+                if self.groupInstanceId is None:
+                    buffer.putI16( -1 )
+                else:
+                    writeString( buffer, self.groupInstanceId )
+
+        if self.apiVersion >= 5:
+            if flexible:
+                writeCompactString( buffer, self.protocolType )
+                writeCompactString( buffer, self.protocolName )
+            else:
+                writeString( buffer, self.protocolType )
+                writeString( buffer, self.protocolName )
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.assignmentCount )
+        else:
+            writeArrayLength( buffer, self.assignmentCount )
+
+        I64 assignIndex = 0
+        while assignIndex < self.assignmentCount:
+            I64 slotAddress = self.assignmentsAddress + assignIndex * 8
+            I64 assignPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" assignPtr ) : input( "r" slotAddress ) : clobber()
+            ?SyncGroupAssignment assign = None
+            asm volatile "movq $1, $0" : output( "=r" assign ) : input( "r" assignPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, assign.memberId )
+                writeCompactBytes( buffer, assign.assignmentAddress, assign.assignmentLength )
+                writeTaggedFields( buffer )
+            else:
+                writeString( buffer, assign.memberId )
+                writeBytes( buffer, assign.assignmentAddress, assign.assignmentLength )
+            assignIndex = assignIndex + 1
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate assignment storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.assignmentsAddress != 0:
+            dealloc( self.assignmentsAddress )
+            self.assignmentsAddress = 0
+
+public class SyncGroupResponse:
+
+    """
+    Decoded SyncGroup response containing this member's partition
+    assignment from the coordinator.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+    public String protocolType
+    public String protocolName
+    public I64 assignmentAddress
+    public I64 assignmentLength
+
+    public function SyncGroupResponse( self ) -> Void:
+
+        """
+        Construct an empty SyncGroup response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+        self.protocolType = ""
+        self.protocolName = ""
+        self.assignmentAddress = 0
+        self.assignmentLength = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a SyncGroup response from the buffer.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(n) where n is assignment size
+            Space: O(n)
+        """
+
+        Boolean flexible = apiVersion >= 4
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        self.errorCode = buffer.getI16()
+
+        if apiVersion >= 5:
+            if flexible:
+                self.protocolType = readCompactString( buffer )
+                self.protocolName = readCompactString( buffer )
+            else:
+                self.protocolType = readString( buffer )
+                self.protocolName = readString( buffer )
+
+        if flexible:
+            I64 encodedLen = buffer.getUnsignedVarI32()
+            I64 assignLen = encodedLen - 1
+            if assignLen > 0:
+                self.assignmentAddress = alloc( assignLen )
+                self.assignmentLength = assignLen
+                buffer.getBytes( self.assignmentAddress, assignLen )
+        else:
+            I64 assignLen = buffer.getI32()
+            if assignLen > 0:
+                self.assignmentAddress = alloc( assignLen )
+                self.assignmentLength = assignLen
+                buffer.getBytes( self.assignmentAddress, assignLen )
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate assignment bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.assignmentAddress != 0:
+            dealloc( self.assignmentAddress )
+            self.assignmentAddress = 0
+
+export {
+    SyncGroupAssignment,
+    SyncGroupRequest,
+    SyncGroupResponse
+}
