@@ -1,0 +1,192 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/sasl-handshake.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka SaslHandshake request/response (API key 17). Negotiates which SASL
+# mechanism to use for authentication. The broker returns the list of
+# supported mechanisms; the client picks one and proceeds to SaslAuthenticate.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.sasl_handshake
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString,
+    writeArrayLength, readArrayLength
+}
+
+public class SaslHandshakeRequest:
+
+    """
+    Kafka SaslHandshake request. Sends the desired SASL mechanism name
+    to the broker for negotiation.
+    """
+
+    public String mechanism
+    public I64 apiVersion
+
+    public function SaslHandshakeRequest( self, String mechanism, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            mechanism (String):
+                SASL mechanism name (e.g., "PLAIN", "SCRAM-SHA-256").
+            apiVersion (I64):
+                API version for encoding.
+        """
+
+        self.mechanism = mechanism
+        self.apiVersion = apiVersion
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the SaslHandshake request body: mechanism name as a
+        Kafka protocol string.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is mechanism name length
+            Space: O(1)
+        """
+
+        writeString( buffer, self.mechanism )
+
+public class SaslHandshakeResponse:
+
+    """
+    Decoded SaslHandshake response containing the error code and list
+    of mechanisms the broker supports.
+    """
+
+    public I64 errorCode
+    public I64 mechanismCount
+    public I64 mechanismsAddress
+
+    public function SaslHandshakeResponse( self ) -> Void:
+
+        """
+        Construct an empty SaslHandshake response.
+        """
+
+        self.errorCode = 0
+        self.mechanismCount = 0
+        self.mechanismsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a SaslHandshake response. Reads the error code and an
+        array of supported mechanism name strings.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded response.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(n*m) where n is mechanism count, m is avg name length
+            Space: O(n*m)
+        """
+
+        self.errorCode = buffer.getI16()
+        I64 arrayLength = readArrayLength( buffer )
+        if arrayLength < 0:
+            arrayLength = 0
+        self.mechanismCount = arrayLength
+
+        if arrayLength > 0:
+            self.mechanismsAddress = alloc( arrayLength * 8 )
+
+        I64 mechanismIndex = 0
+        while mechanismIndex < arrayLength:
+            String mechanismName = readString( buffer )
+            I64 nameAddress = stringToPtr( mechanismName )
+            I64 slotAddress = self.mechanismsAddress + mechanismIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" nameAddress ) : clobber( "memory" )
+            mechanismIndex = mechanismIndex + 1
+
+    public function hasMechanism( self, String targetMechanism ) -> Boolean:
+
+        """
+        Check whether a specific SASL mechanism is in the broker's
+        supported list.
+
+        Parameters:
+            targetMechanism (String):
+                The mechanism name to look for.
+
+        Returns:
+            Boolean:
+                True if the mechanism is supported.
+
+        Complexity:
+            Time: O(n*m) where n is mechanismCount, m is name length
+            Space: O(1)
+        """
+
+        I64 targetAddress = stringToPtr( targetMechanism )
+        I64 targetLength = stringLen( targetMechanism )
+        I64 searchIndex = 0
+        while searchIndex < self.mechanismCount:
+            I64 slotAddress = self.mechanismsAddress + searchIndex * 8
+            I64 entryAddress = 0
+            asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" slotAddress ) : clobber()
+            String entryName = ptrToString( entryAddress )
+            I64 entryLength = stringLen( entryName )
+            if entryLength == targetLength:
+                Boolean matches = True
+                I64 compareIndex = 0
+                while compareIndex < targetLength:
+                    I64 targetByte = 0
+                    I64 entryByte = 0
+                    I64 targetByteAddr = targetAddress + compareIndex
+                    I64 entryByteAddr = entryAddress + compareIndex
+                    asm volatile "movzbq ($1), $0" : output( "=r" targetByte ) : input( "r" targetByteAddr ) : clobber()
+                    asm volatile "movzbq ($1), $0" : output( "=r" entryByte ) : input( "r" entryByteAddr ) : clobber()
+                    if targetByte != entryByte:
+                        matches = False
+                    compareIndex = compareIndex + 1
+                if matches:
+                    return True
+            searchIndex = searchIndex + 1
+        return False
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate mechanism name storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.mechanismsAddress != 0:
+            dealloc( self.mechanismsAddress )
+            self.mechanismsAddress = 0
+
+export {
+    SaslHandshakeRequest,
+    SaslHandshakeResponse
+}
