@@ -1,0 +1,225 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/partitioner.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Partitioner determines which partition a record is sent to. Default
+# uses murmur2 hash of the key (matching Java kafka-clients). Round-
+# robin distributes keyless records evenly.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer.partitioner
+
+from uranite.io.syscall import readByteAt
+
+public interface Partitioner:
+
+    """
+    Determines the target partition for a record.
+    """
+
+    public function partition( self, I64 keyAddress, I64 keyLength, I64 partitionCount ) -> I64:
+
+        """
+        Compute the partition for a record.
+
+        Parameters:
+            keyAddress (I64):
+                Address of the key bytes (0 for null key).
+            keyLength (I64):
+                Length of the key (-1 for null key).
+            partitionCount (I64):
+                Total number of partitions for the topic.
+
+        Returns:
+            I64:
+                Target partition index (0-based).
+
+        Complexity:
+            Time: O(k) where k is keyLength
+            Space: O(1)
+        """
+
+public class DefaultPartitioner implements Partitioner:
+
+    """
+    Murmur2 hash partitioner matching Java kafka-clients. For null
+    keys, uses a round-robin counter to distribute evenly.
+    """
+
+    protect I64 roundRobinCounter
+
+    public function DefaultPartitioner( self ) -> Void:
+
+        """
+        Construct with round-robin counter at zero.
+        """
+
+        self.roundRobinCounter = 0
+
+    public function partition( self, I64 keyAddress, I64 keyLength, I64 partitionCount ) -> I64:
+
+        """
+        Compute partition using murmur2 hash for keyed records,
+        round-robin for keyless records.
+
+        Parameters:
+            keyAddress (I64):
+                Address of the key bytes (0 for null key).
+            keyLength (I64):
+                Length of the key (-1 for null key).
+            partitionCount (I64):
+                Total number of partitions.
+
+        Returns:
+            I64:
+                Target partition index.
+
+        Complexity:
+            Time: O(k) where k is keyLength
+            Space: O(1)
+        """
+
+        if keyAddress == 0 or keyLength <= 0:
+            I64 partitionIndex = self.roundRobinCounter % partitionCount
+            self.roundRobinCounter = self.roundRobinCounter + 1
+            if partitionIndex < 0:
+                partitionIndex = partitionIndex + partitionCount
+            return partitionIndex
+
+        I64 hashValue = murmur2( keyAddress, keyLength )
+        if hashValue < 0:
+            hashValue = 0 - hashValue
+        return hashValue % partitionCount
+
+public class RoundRobinPartitioner implements Partitioner:
+
+    """
+    Distributes records evenly across all partitions regardless
+    of the key.
+    """
+
+    protect I64 counter
+
+    public function RoundRobinPartitioner( self ) -> Void:
+
+        """
+        Construct with counter at zero.
+        """
+
+        self.counter = 0
+
+    public function partition( self, I64 keyAddress, I64 keyLength, I64 partitionCount ) -> I64:
+
+        """
+        Round-robin partition selection.
+
+        Parameters:
+            keyAddress (I64):
+                Ignored.
+            keyLength (I64):
+                Ignored.
+            partitionCount (I64):
+                Total number of partitions.
+
+        Returns:
+            I64:
+                Next partition index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 partitionIndex = self.counter % partitionCount
+        self.counter = self.counter + 1
+        return partitionIndex
+
+public function murmur2( I64 dataAddress, I64 dataLength ) -> I64:
+
+    """
+    Murmur2 hash function matching the Java kafka-clients implementation
+    (org.apache.kafka.common.utils.Utils.murmur2). Produces a 32-bit
+    hash stored in lower 32 bits of I64.
+
+    Parameters:
+        dataAddress (I64):
+            Base address of the data to hash.
+        dataLength (I64):
+            Length of the data in bytes.
+
+    Returns:
+        I64:
+            32-bit murmur2 hash (may be negative after sign extension).
+
+    Complexity:
+        Time: O(n) where n is dataLength
+        Space: O(1)
+    """
+
+    I64 seed = -1756908916
+    I64 multiplier = 1540483477
+    I64 shiftAmount = 24
+
+    I64 hashState = seed ^ dataLength
+
+    I64 fullBlockCount = dataLength / 4
+    I64 blockIndex = 0
+    while blockIndex < fullBlockCount:
+        I64 byteOffset = blockIndex * 4
+        I64 byte0 = readByteAt( dataAddress, byteOffset )
+        I64 byte1 = readByteAt( dataAddress, byteOffset + 1 )
+        I64 byte2 = readByteAt( dataAddress, byteOffset + 2 )
+        I64 byte3 = readByteAt( dataAddress, byteOffset + 3 )
+
+        I64 blockValue = byte0 | ( byte1 << 8 ) | ( byte2 << 16 ) | ( byte3 << 24 )
+
+        blockValue = ( blockValue * multiplier ) & 4294967295
+        blockValue = blockValue ^ ( ( blockValue >> shiftAmount ) & 4294967295 )
+        blockValue = ( blockValue * multiplier ) & 4294967295
+
+        hashState = ( hashState * multiplier ) & 4294967295
+        hashState = hashState ^ blockValue
+
+        blockIndex = blockIndex + 1
+
+    I64 remainingBytes = dataLength % 4
+    I64 tailOffset = fullBlockCount * 4
+
+    if remainingBytes >= 3:
+        I64 tailByte2 = readByteAt( dataAddress, tailOffset + 2 )
+        hashState = hashState ^ ( tailByte2 << 16 )
+
+    if remainingBytes >= 2:
+        I64 tailByte1 = readByteAt( dataAddress, tailOffset + 1 )
+        hashState = hashState ^ ( tailByte1 << 8 )
+
+    if remainingBytes >= 1:
+        I64 tailByte0 = readByteAt( dataAddress, tailOffset )
+        hashState = hashState ^ tailByte0
+        hashState = ( hashState * multiplier ) & 4294967295
+
+    hashState = hashState ^ ( ( hashState >> 13 ) & 4294967295 )
+    hashState = ( hashState * multiplier ) & 4294967295
+    hashState = hashState ^ ( ( hashState >> 15 ) & 4294967295 )
+
+    return hashState & 4294967295
+
+export {
+    Partitioner,
+    DefaultPartitioner,
+    RoundRobinPartitioner,
+    murmur2
+}
