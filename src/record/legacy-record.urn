@@ -1,0 +1,266 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/legacy-record.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Legacy Kafka record format (magic 0 and magic 1). Magic 0 has no
+# timestamp field, magic 1 adds a timestamp. Both use standard CRC-32
+# for integrity. These formats predate KIP-98 (RecordBatch).
+#
+# Magic 0 layout:
+#   crc: int32       — CRC-32 of everything after this field
+#   magic: int8      — 0
+#   attributes: int8 — compression (bits 0-2)
+#   keyLength: int32 — key byte count (-1 for null)
+#   key: bytes
+#   valueLength: int32 — value byte count (-1 for null)
+#   value: bytes
+#
+# Magic 1 layout (adds timestamp):
+#   crc: int32
+#   magic: int8      — 1
+#   attributes: int8 — compression (bits 0-2), timestamp type (bit 3)
+#   timestamp: int64 — record timestamp
+#   keyLength: int32
+#   key: bytes
+#   valueLength: int32
+#   value: bytes
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.legacyrecord
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.encoding.crc32 import crc32
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.encoding.binary import copyBytes
+
+const I64 MAGIC_V0 = 0
+const I64 MAGIC_V1 = 1
+
+const I64 LEGACY_RECORD_OVERHEAD_V0 = 14
+const I64 LEGACY_RECORD_OVERHEAD_V1 = 22
+
+public class LegacyRecord:
+
+    """
+    A single Kafka record in legacy format (magic 0 or 1). Used for
+    communication with brokers that predate the RecordBatch format.
+    """
+
+    public I64 crcValue
+    public I64 magic
+    public I64 attributes
+    public I64 timestamp
+    public I64 keyAddress
+    public I64 keyLength
+    public I64 valueAddress
+    public I64 valueLength
+    public I64 offset
+
+    public function LegacyRecord( self, I64 magic ) -> Void:
+
+        """
+        Parameters:
+            magic (I64):
+                Format version: 0 (no timestamp) or 1 (with timestamp).
+        """
+
+        self.crcValue = 0
+        self.magic = magic
+        self.attributes = 0
+        self.timestamp = -1
+        self.keyAddress = 0
+        self.keyLength = -1
+        self.valueAddress = 0
+        self.valueLength = -1
+        self.offset = 0
+
+    public function compressionType( self ) -> I64:
+
+        """
+        Extract compression codec from attributes bits 0-2.
+
+        Returns:
+            I64:
+                Compression type (0=none, 1=gzip, 2=snappy, 3=lz4).
+        """
+
+        return self.attributes & 7
+
+    public function timestampType( self ) -> I64:
+
+        """
+        Extract timestamp type from attribute bit 3 (magic 1 only).
+
+        Returns:
+            I64:
+                0 for create time, 1 for log append time.
+                Always 0 for magic 0.
+        """
+
+        if self.magic == MAGIC_V0:
+            return 0
+        return ( self.attributes >> 3 ) & 1
+
+    public function sizeInBytes( self ) -> I64:
+
+        """
+        Calculate the total encoded size of this record including the
+        CRC and all fields.
+
+        Returns:
+            I64:
+                Total encoded size in bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 recordSize = 4 + 1 + 1
+        if self.magic == MAGIC_V1:
+            recordSize = recordSize + 8
+        recordSize = recordSize + 4
+        if self.keyLength > 0:
+            recordSize = recordSize + self.keyLength
+        recordSize = recordSize + 4
+        if self.valueLength > 0:
+            recordSize = recordSize + self.valueLength
+        return recordSize
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode this legacy record into the buffer. Computes CRC-32
+        over the post-CRC fields and writes it.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer for the encoded record.
+
+        Complexity:
+            Time: O(k + v) where k=key, v=value
+            Space: O(n) for CRC computation over encoded content
+        """
+
+        I64 crcFieldPosition = buffer.position()
+        buffer.putI32( 0 )
+
+        I64 crcStartPosition = buffer.position()
+
+        buffer.putI8( self.magic )
+        buffer.putI8( self.attributes )
+
+        if self.magic == MAGIC_V1:
+            buffer.putI64( self.timestamp )
+
+        buffer.putI32( self.keyLength )
+        if self.keyLength > 0:
+            buffer.putBytes( self.keyAddress, self.keyLength )
+
+        buffer.putI32( self.valueLength )
+        if self.valueLength > 0:
+            buffer.putBytes( self.valueAddress, self.valueLength )
+
+        I64 crcEndPosition = buffer.position()
+        I64 crcLength = crcEndPosition - crcStartPosition
+
+        I64 crcDataAddress = buffer.address() + crcStartPosition
+        I64 computedCrc = crc32( crcDataAddress, crcLength )
+        self.crcValue = computedCrc
+
+        I64 crcWriteAddress = buffer.address() + crcFieldPosition
+        writeByteAt( crcWriteAddress, 0, ( computedCrc >> 24 ) & 255 )
+        writeByteAt( crcWriteAddress, 1, ( computedCrc >> 16 ) & 255 )
+        writeByteAt( crcWriteAddress, 2, ( computedCrc >> 8 ) & 255 )
+        writeByteAt( crcWriteAddress, 3, computedCrc & 255 )
+
+    public function decode( self, BinaryBuffer buffer ) -> Boolean:
+
+        """
+        Decode a legacy record from the buffer. Reads fields and
+        verifies CRC-32.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded record.
+
+        Returns:
+            Boolean:
+                True if CRC verification passed, False if corrupted.
+
+        Complexity:
+            Time: O(k + v) where k=key, v=value
+            Space: O(k + v)
+        """
+
+        self.crcValue = buffer.getI32()
+
+        I64 crcStartPosition = buffer.readPos()
+
+        self.magic = buffer.getI8()
+        self.attributes = buffer.getI8()
+
+        if self.magic == MAGIC_V1:
+            self.timestamp = buffer.getI64()
+
+        self.keyLength = buffer.getI32()
+        if self.keyLength > 0:
+            self.keyAddress = alloc( self.keyLength )
+            buffer.getBytes( self.keyAddress, self.keyLength )
+        else:
+            self.keyAddress = 0
+
+        self.valueLength = buffer.getI32()
+        if self.valueLength > 0:
+            self.valueAddress = alloc( self.valueLength )
+            buffer.getBytes( self.valueAddress, self.valueLength )
+        else:
+            self.valueAddress = 0
+
+        I64 crcEndPosition = buffer.readPos()
+        I64 crcLength = crcEndPosition - crcStartPosition
+
+        I64 crcDataAddress = buffer.address() + crcStartPosition
+        I64 computedCrc = crc32( crcDataAddress, crcLength )
+
+        if computedCrc != ( self.crcValue & 4294967295 ):
+            return False
+
+        return True
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate key and value storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.keyAddress != 0:
+            dealloc( self.keyAddress )
+            self.keyAddress = 0
+        if self.valueAddress != 0:
+            dealloc( self.valueAddress )
+            self.valueAddress = 0
+
+export {
+    MAGIC_V0, MAGIC_V1,
+    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord
+}
