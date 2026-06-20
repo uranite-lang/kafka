@@ -1,0 +1,204 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/admin/types.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Admin client types: topic creation/deletion parameters, config
+# resources, cluster description, and consumer group information.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.admin.types
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.binary import copyBytes
+
+const I64 MAX_TOPIC_CONFIGS = 32
+const I64 MAX_TOPIC_ASSIGNMENTS = 256
+
+public class NewTopic:
+
+    """
+    Specification for creating a new topic.
+    """
+
+    public String topicName
+    public I64 numPartitions
+    public I64 replicationFactor
+    public I64 configCount
+    public I64 configKeysAddress
+    public I64 configValuesAddress
+
+    public function NewTopic( self, String topicName, I64 numPartitions, I64 replicationFactor ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Name of the topic to create.
+            numPartitions (I64):
+                Number of partitions.
+            replicationFactor (I64):
+                Replication factor.
+        """
+
+        self.topicName = topicName
+        self.numPartitions = numPartitions
+        self.replicationFactor = replicationFactor
+        self.configCount = 0
+        self.configKeysAddress = alloc( MAX_TOPIC_CONFIGS * 8 )
+        self.configValuesAddress = alloc( MAX_TOPIC_CONFIGS * 8 )
+
+    public function addConfig( self, String configKey, String configValue ) -> Void:
+
+        """
+        Add a topic-level configuration override.
+
+        Parameters:
+            configKey (String):
+                Configuration key.
+            configValue (String):
+                Configuration value.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.configCount >= MAX_TOPIC_CONFIGS:
+            return
+
+        I64 keySlot = self.configKeysAddress + self.configCount * 8
+        I64 keyPtr = addressof configKey
+        asm volatile "movq $1, ($0)" : output() : input( "r" keySlot, "r" keyPtr ) : clobber( "memory" )
+
+        I64 valSlot = self.configValuesAddress + self.configCount * 8
+        I64 valPtr = addressof configValue
+        asm volatile "movq $1, ($0)" : output() : input( "r" valSlot, "r" valPtr ) : clobber( "memory" )
+
+        self.configCount = self.configCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release config storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.configKeysAddress != 0:
+            dealloc( self.configKeysAddress )
+            self.configKeysAddress = 0
+        if self.configValuesAddress != 0:
+            dealloc( self.configValuesAddress )
+            self.configValuesAddress = 0
+
+public class TopicDescription:
+
+    """
+    Description of an existing topic from broker metadata.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 replicationFactor
+    public Boolean isInternal
+    public I64 errorCode
+
+    public function TopicDescription( self, String topicName, I64 partitionCount, I64 replicationFactor, Boolean isInternal, I64 errorCode ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionCount (I64):
+                Number of partitions.
+            replicationFactor (I64):
+                Replication factor.
+            isInternal (Boolean):
+                Whether this is a Kafka internal topic.
+            errorCode (I64):
+                Error code (0 for success).
+        """
+
+        self.topicName = topicName
+        self.partitionCount = partitionCount
+        self.replicationFactor = replicationFactor
+        self.isInternal = isInternal
+        self.errorCode = errorCode
+
+public class ConfigEntry:
+
+    """
+    A single configuration entry from DescribeConfigs.
+    """
+
+    public String configName
+    public String configValue
+    public Boolean readOnly
+    public Boolean isDefault
+    public Boolean isSensitive
+
+    public function ConfigEntry( self, String configName, String configValue, Boolean readOnly, Boolean isDefault, Boolean isSensitive ) -> Void:
+
+        """
+        Parameters:
+            configName (String):
+                Configuration name.
+            configValue (String):
+                Configuration value.
+            readOnly (Boolean):
+                Whether this config is read-only.
+            isDefault (Boolean):
+                Whether this is the default value.
+            isSensitive (Boolean):
+                Whether this value is sensitive.
+        """
+
+        self.configName = configName
+        self.configValue = configValue
+        self.readOnly = readOnly
+        self.isDefault = isDefault
+        self.isSensitive = isSensitive
+
+public class ClusterDescription:
+
+    """
+    Description of the Kafka cluster.
+    """
+
+    public String clusterId
+    public I64 controllerId
+    public I64 brokerCount
+
+    public function ClusterDescription( self, String clusterId, I64 controllerId, I64 brokerCount ) -> Void:
+
+        """
+        Parameters:
+            clusterId (String):
+                Cluster identifier.
+            controllerId (I64):
+                Controller broker ID.
+            brokerCount (I64):
+                Number of brokers in the cluster.
+        """
+
+        self.clusterId = clusterId
+        self.controllerId = controllerId
+        self.brokerCount = brokerCount
+
+export {
+    NewTopic, TopicDescription, ConfigEntry, ClusterDescription
+}
