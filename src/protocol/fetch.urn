@@ -1,0 +1,550 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/fetch.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka Fetch request/response (API key 1). Retrieves record batches
+# from broker partitions. Supports configurable max wait time, min/max
+# bytes, isolation level, and partition-level fetch offsets.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.fetch
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen
+from protocol.types import {
+    writeString, readString,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+const I64 ISOLATION_READ_UNCOMMITTED = 0
+"""Read all records including those from uncommitted transactions."""
+
+const I64 ISOLATION_READ_COMMITTED = 1
+"""Read only records from committed transactions."""
+
+public class FetchPartitionData:
+
+    """
+    Per-partition fetch request parameters: offset to fetch from,
+    log start offset, and maximum bytes to return.
+    """
+
+    public I64 partitionIndex
+    public I64 fetchOffset
+    public I64 logStartOffset
+    public I64 partitionMaxBytes
+
+    public function FetchPartitionData( self, I64 partitionIndex, I64 fetchOffset, I64 partitionMaxBytes ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                The partition to fetch from.
+            fetchOffset (I64):
+                The offset to begin fetching from.
+            partitionMaxBytes (I64):
+                Maximum bytes to return for this partition.
+        """
+
+        self.partitionIndex = partitionIndex
+        self.fetchOffset = fetchOffset
+        self.logStartOffset = -1
+        self.partitionMaxBytes = partitionMaxBytes
+
+public class FetchTopicData:
+
+    """
+    Per-topic grouping of partition fetch parameters.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function FetchTopicData( self, String topicName ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                The topic to fetch from.
+        """
+
+        self.topicName = topicName
+        self.partitionCount = 0
+        self.partitionsAddress = alloc( 64 )
+
+    public function addPartition( self, FetchPartitionData partition ) -> Void:
+
+        """
+        Add partition fetch parameters to this topic.
+
+        Parameters:
+            partition (FetchPartitionData):
+                The partition data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 partPtr = addressof partition
+        I64 slotAddress = self.partitionsAddress + self.partitionCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" partPtr ) : clobber( "memory" )
+        self.partitionCount = self.partitionCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate partition data storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class FetchRequest:
+
+    """
+    Kafka Fetch request. Retrieves record batches from specific topic
+    partitions starting at specified offsets.
+    """
+
+    public I64 apiVersion
+    public I64 replicaId
+    public I64 maxWaitMs
+    public I64 minBytes
+    public I64 maxBytes
+    public I64 isolationLevel
+    public I64 sessionId
+    public I64 sessionEpoch
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function FetchRequest( self, I64 apiVersion, I64 maxWaitMs, I64 minBytes, I64 maxBytes ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            maxWaitMs (I64):
+                Maximum time the broker will wait for minBytes of data.
+            minBytes (I64):
+                Minimum bytes the broker should accumulate before responding.
+            maxBytes (I64):
+                Maximum total bytes to return across all partitions.
+        """
+
+        self.apiVersion = apiVersion
+        self.replicaId = -1
+        self.maxWaitMs = maxWaitMs
+        self.minBytes = minBytes
+        self.maxBytes = maxBytes
+        self.isolationLevel = ISOLATION_READ_UNCOMMITTED
+        self.sessionId = 0
+        self.sessionEpoch = -1
+        self.topicCount = 0
+        self.topicsAddress = alloc( 64 )
+
+    public function addTopic( self, FetchTopicData topic ) -> Void:
+
+        """
+        Add a topic's partition fetch data to the request.
+
+        Parameters:
+            topic (FetchTopicData):
+                The topic data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 topicPtr = addressof topic
+        I64 slotAddress = self.topicsAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" topicPtr ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the Fetch request body.
+
+        v0-v3: replica_id + max_wait + min_bytes + topics array.
+        v3+: adds max_bytes.
+        v4+: adds isolation_level.
+        v7+: adds session_id + session_epoch + forgotten topics.
+        v12+: flexible versions.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t*p) where t=topics, p=partitions
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 12
+
+        buffer.putI32( self.replicaId )
+        buffer.putI32( self.maxWaitMs )
+        buffer.putI32( self.minBytes )
+
+        if self.apiVersion >= 3:
+            buffer.putI32( self.maxBytes )
+
+        if self.apiVersion >= 4:
+            buffer.putI8( self.isolationLevel )
+
+        if self.apiVersion >= 7:
+            buffer.putI32( self.sessionId )
+            buffer.putI32( self.sessionEpoch )
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+            ?FetchTopicData topicData = None
+            asm volatile "movq $1, $0" : output( "=r" topicData ) : input( "r" topicPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, topicData.topicName )
+                writeCompactArrayLength( buffer, topicData.partitionCount )
+            else:
+                writeString( buffer, topicData.topicName )
+                writeArrayLength( buffer, topicData.partitionCount )
+
+            I64 partIndex = 0
+            while partIndex < topicData.partitionCount:
+                I64 partSlot = topicData.partitionsAddress + partIndex * 8
+                I64 partPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
+                ?FetchPartitionData partData = None
+                asm volatile "movq $1, $0" : output( "=r" partData ) : input( "r" partPtr ) : clobber()
+
+                buffer.putI32( partData.partitionIndex )
+
+                if self.apiVersion >= 9:
+                    buffer.putI32( -1 )
+
+                buffer.putI64( partData.fetchOffset )
+
+                if self.apiVersion >= 5:
+                    buffer.putI64( partData.logStartOffset )
+
+                buffer.putI32( partData.partitionMaxBytes )
+
+                if flexible:
+                    writeTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if self.apiVersion >= 7:
+            if flexible:
+                writeCompactArrayLength( buffer, 0 )
+            else:
+                writeArrayLength( buffer, 0 )
+
+        if self.apiVersion >= 11:
+            buffer.putI8( 0 )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate topic data storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+public class FetchPartitionResponse:
+
+    """
+    Per-partition response from a Fetch request. Contains the error
+    code, high watermark, and the raw record batch bytes.
+    """
+
+    public I64 partitionIndex
+    public I64 errorCode
+    public I64 highWatermark
+    public I64 lastStableOffset
+    public I64 logStartOffset
+    public I64 recordBatchAddress
+    public I64 recordBatchLength
+
+    public function FetchPartitionResponse( self ) -> Void:
+
+        """
+        Construct an empty fetch partition response.
+        """
+
+        self.partitionIndex = 0
+        self.errorCode = 0
+        self.highWatermark = -1
+        self.lastStableOffset = -1
+        self.logStartOffset = -1
+        self.recordBatchAddress = 0
+        self.recordBatchLength = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate record batch bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.recordBatchAddress != 0:
+            dealloc( self.recordBatchAddress )
+            self.recordBatchAddress = 0
+
+public class FetchTopicResponse:
+
+    """
+    Per-topic grouping of partition responses from a Fetch request.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function FetchTopicResponse( self ) -> Void:
+
+        """
+        Construct an empty fetch topic response.
+        """
+
+        self.topicName = ""
+        self.partitionCount = 0
+        self.partitionsAddress = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate partition response storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class FetchResponse:
+
+    """
+    Decoded Kafka Fetch response containing per-topic-partition record
+    data, error codes, and watermarks.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+    public I64 sessionId
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function FetchResponse( self ) -> Void:
+
+        """
+        Construct an empty fetch response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+        self.sessionId = 0
+        self.topicCount = 0
+        self.topicsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a Fetch response from the buffer.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded response.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(t*p + d) where t=topics, p=partitions, d=total record bytes
+            Space: O(t*p + d)
+        """
+
+        Boolean flexible = apiVersion >= 12
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        if apiVersion >= 7:
+            self.errorCode = buffer.getI16()
+            self.sessionId = buffer.getI32()
+
+        I64 topicArrayLength = 0
+        if flexible:
+            topicArrayLength = readCompactArrayLength( buffer )
+        else:
+            topicArrayLength = readArrayLength( buffer )
+        if topicArrayLength < 0:
+            topicArrayLength = 0
+        self.topicCount = topicArrayLength
+
+        if topicArrayLength > 0:
+            self.topicsAddress = alloc( topicArrayLength * 8 )
+
+        I64 topicIndex = 0
+        while topicIndex < topicArrayLength:
+            String topicName = ""
+            if flexible:
+                topicName = readCompactString( buffer )
+            else:
+                topicName = readString( buffer )
+
+            I64 partArrayLength = 0
+            if flexible:
+                partArrayLength = readCompactArrayLength( buffer )
+            else:
+                partArrayLength = readArrayLength( buffer )
+            if partArrayLength < 0:
+                partArrayLength = 0
+
+            I64 partResponsesAddress = 0
+            if partArrayLength > 0:
+                partResponsesAddress = alloc( partArrayLength * 8 )
+
+            I64 partIndex = 0
+            while partIndex < partArrayLength:
+                FetchPartitionResponse partResp = new FetchPartitionResponse()
+                partResp.partitionIndex = buffer.getI32()
+                partResp.errorCode = buffer.getI16()
+                partResp.highWatermark = buffer.getI64()
+
+                if apiVersion >= 4:
+                    partResp.lastStableOffset = buffer.getI64()
+
+                if apiVersion >= 5:
+                    partResp.logStartOffset = buffer.getI64()
+
+                if apiVersion >= 4:
+                    I64 abortedTxnCount = 0
+                    if flexible:
+                        abortedTxnCount = readCompactArrayLength( buffer )
+                    else:
+                        abortedTxnCount = readArrayLength( buffer )
+                    if abortedTxnCount < 0:
+                        abortedTxnCount = 0
+                    I64 abortedIndex = 0
+                    while abortedIndex < abortedTxnCount:
+                        buffer.getI64()
+                        buffer.getI64()
+                        if flexible:
+                            skipTaggedFields( buffer )
+                        abortedIndex = abortedIndex + 1
+
+                if apiVersion >= 11:
+                    buffer.getI32()
+
+                I64 recordBatchSize = 0
+                if flexible:
+                    I64 encodedSize = buffer.getUnsignedVarI32()
+                    recordBatchSize = encodedSize - 1
+                else:
+                    recordBatchSize = buffer.getI32()
+
+                if recordBatchSize > 0:
+                    partResp.recordBatchAddress = alloc( recordBatchSize )
+                    partResp.recordBatchLength = recordBatchSize
+                    buffer.getBytes( partResp.recordBatchAddress, recordBatchSize )
+                else:
+                    partResp.recordBatchAddress = 0
+                    partResp.recordBatchLength = 0
+
+                if flexible:
+                    skipTaggedFields( buffer )
+
+                I64 partRespPtr = addressof partResp
+                I64 partSlot = partResponsesAddress + partIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partRespPtr ) : clobber( "memory" )
+                partIndex = partIndex + 1
+
+            if flexible:
+                skipTaggedFields( buffer )
+
+            FetchTopicResponse topicResp = new FetchTopicResponse()
+            topicResp.topicName = topicName
+            topicResp.partitionCount = partArrayLength
+            topicResp.partitionsAddress = partResponsesAddress
+
+            I64 topicRespPtr = addressof topicResp
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" topicSlot, "r" topicRespPtr ) : clobber( "memory" )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all response data.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+export {
+    ISOLATION_READ_UNCOMMITTED, ISOLATION_READ_COMMITTED,
+    FetchPartitionData,
+    FetchTopicData,
+    FetchRequest,
+    FetchPartitionResponse,
+    FetchTopicResponse,
+    FetchResponse
+}
