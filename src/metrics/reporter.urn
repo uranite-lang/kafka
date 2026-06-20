@@ -1,0 +1,200 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/reporter.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# MetricsReporter interface for pluggable metric reporting backends.
+# DictReporter is a simple in-memory implementation that stores the
+# latest value of each metric for programmatic access.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.reporter
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from metrics.kafka-metric import KafkaMetric
+
+const I64 MAX_REPORTED_METRICS = 256
+
+public interface MetricsReporter:
+
+    """
+    Callback interface for metric lifecycle events. Implementations
+    receive notifications when metrics are added, removed, or when
+    the reporter should close.
+    """
+
+    public function metricAdded( self, KafkaMetric metric ) -> Void:
+
+        """
+        Called when a new metric is registered.
+
+        Parameters:
+            metric (KafkaMetric):
+                The newly added metric.
+
+        Complexity:
+            Time: implementation-dependent
+            Space: implementation-dependent
+        """
+
+    public function metricRemoved( self, KafkaMetric metric ) -> Void:
+
+        """
+        Called when a metric is removed from the registry.
+
+        Parameters:
+            metric (KafkaMetric):
+                The removed metric.
+
+        Complexity:
+            Time: implementation-dependent
+            Space: implementation-dependent
+        """
+
+    public function close( self ) -> Void:
+
+        """
+        Clean up reporter resources.
+
+        Complexity:
+            Time: implementation-dependent
+            Space: implementation-dependent
+        """
+
+public class DictReporter implements MetricsReporter:
+
+    """
+    Simple in-memory reporter that stores the latest snapshot of each
+    metric for programmatic access. Stores metric addresses indexed
+    by registration order.
+    """
+
+    protect I64 metricCount
+    protect I64 metricsAddress
+
+    public function DictReporter( self ) -> Void:
+
+        """
+        Construct an empty reporter.
+        """
+
+        self.metricCount = 0
+        self.metricsAddress = alloc( MAX_REPORTED_METRICS * 8 )
+
+    public function metricAdded( self, KafkaMetric metric ) -> Void:
+
+        """
+        Store a reference to the added metric.
+
+        Parameters:
+            metric (KafkaMetric):
+                The newly added metric.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.metricCount >= MAX_REPORTED_METRICS:
+            return
+        I64 metricPtr = addressof metric
+        I64 slot = self.metricsAddress + self.metricCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" metricPtr ) : clobber( "memory" )
+        self.metricCount = self.metricCount + 1
+
+    public function metricRemoved( self, KafkaMetric metric ) -> Void:
+
+        """
+        Mark a metric as removed (sets slot to zero).
+
+        Parameters:
+            metric (KafkaMetric):
+                The removed metric.
+
+        Complexity:
+            Time: O(n) where n is metricCount
+            Space: O(1)
+        """
+
+        I64 targetPtr = addressof metric
+        I64 searchIndex = 0
+        while searchIndex < self.metricCount:
+            I64 slot = self.metricsAddress + searchIndex * 8
+            I64 storedPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" storedPtr ) : input( "r" slot ) : clobber()
+            if storedPtr == targetPtr:
+                I64 zero = 0
+                asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" zero ) : clobber( "memory" )
+                return
+            searchIndex = searchIndex + 1
+
+    public function close( self ) -> Void:
+
+        """
+        Release storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.metricsAddress != 0:
+            dealloc( self.metricsAddress )
+            self.metricsAddress = 0
+
+    public function getMetricCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of registered metrics.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.metricCount
+
+    public function getMetric( self, I64 metricIndex ) -> KafkaMetric:
+
+        """
+        Retrieve a stored metric by index.
+
+        Parameters:
+            metricIndex (I64):
+                Zero-based index.
+
+        Returns:
+            KafkaMetric:
+                The metric at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.metricsAddress + metricIndex * 8
+        I64 metricPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" metricPtr ) : input( "r" slot ) : clobber()
+        ?KafkaMetric metric = None
+        asm volatile "movq $1, $0" : output( "=r" metric ) : input( "r" metricPtr ) : clobber()
+        return metric
+
+export {
+    MetricsReporter,
+    DictReporter
+}
