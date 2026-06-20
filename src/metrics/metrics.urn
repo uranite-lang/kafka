@@ -1,0 +1,297 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/metrics.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Central metrics registry. Manages sensors, metrics, and reporters.
+# Thread-safe: all mutations protected by a Spinlock.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.metrics
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from metrics.metric-name import MetricName
+from metrics.metric-config import MetricConfig
+from metrics.kafka-metric import KafkaMetric
+from metrics.measurable import Measurable
+from metrics.sensor import Sensor
+from metrics.reporter import MetricsReporter
+
+const I64 MAX_SENSORS = 128
+const I64 MAX_METRICS = 512
+const I64 MAX_REPORTERS = 4
+
+public class Metrics:
+
+    """
+    Central registry for sensors, metrics, and reporters. Provides
+    factory methods for creating sensors with automatic metric
+    registration and reporter notification.
+    """
+
+    protect Spinlock registryLock
+    protect MetricConfig defaultConfig
+    protect I64 sensorCount
+    protect I64 sensorNamesAddress
+    protect I64 sensorsAddress
+    protect I64 metricCount
+    protect I64 metricsAddress
+    protect I64 reporterCount
+    protect I64 reportersAddress
+
+    public function Metrics( self, MetricConfig defaultConfig ) -> Void:
+
+        """
+        Parameters:
+            defaultConfig (MetricConfig):
+                Default configuration applied to metrics without
+                an explicit config.
+        """
+
+        self.registryLock = new Spinlock()
+        self.defaultConfig = defaultConfig
+        self.sensorCount = 0
+        self.sensorNamesAddress = alloc( MAX_SENSORS * 8 )
+        self.sensorsAddress = alloc( MAX_SENSORS * 8 )
+        self.metricCount = 0
+        self.metricsAddress = alloc( MAX_METRICS * 8 )
+        self.reporterCount = 0
+        self.reportersAddress = alloc( MAX_REPORTERS * 8 )
+
+    public function addReporter( self, MetricsReporter reporter ) -> Void:
+
+        """
+        Register a reporter to receive metric lifecycle notifications.
+
+        Parameters:
+            reporter (MetricsReporter):
+                The reporter to add.
+
+        Complexity:
+            Time: O(m) to notify of existing metrics
+            Space: O(1)
+        """
+
+        self.registryLock.acquire()
+        if self.reporterCount >= MAX_REPORTERS:
+            self.registryLock.release()
+            return
+
+        I64 reporterPtr = addressof reporter
+        I64 slot = self.reportersAddress + self.reporterCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" reporterPtr ) : clobber( "memory" )
+        self.reporterCount = self.reporterCount + 1
+
+        I64 metricIndex = 0
+        while metricIndex < self.metricCount:
+            I64 metricSlot = self.metricsAddress + metricIndex * 8
+            I64 metricPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" metricPtr ) : input( "r" metricSlot ) : clobber()
+            ?KafkaMetric metric = None
+            asm volatile "movq $1, $0" : output( "=r" metric ) : input( "r" metricPtr ) : clobber()
+            reporter.metricAdded( metric )
+            metricIndex = metricIndex + 1
+
+        self.registryLock.release()
+
+    public function createSensor( self, String sensorName ) -> Sensor:
+
+        """
+        Create and register a new sensor.
+
+        Parameters:
+            sensorName (String):
+                Unique name for the sensor.
+
+        Returns:
+            Sensor:
+                The newly created sensor.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.registryLock.acquire()
+        if self.sensorCount >= MAX_SENSORS:
+            self.registryLock.release()
+            Sensor emptySensor = new Sensor( sensorName )
+            return emptySensor
+
+        Sensor sensor = new Sensor( sensorName )
+        I64 sensorPtr = addressof sensor
+        I64 slot = self.sensorsAddress + self.sensorCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" sensorPtr ) : clobber( "memory" )
+        self.sensorCount = self.sensorCount + 1
+
+        self.registryLock.release()
+        return sensor
+
+    public function registerMetric( self, KafkaMetric metric ) -> Void:
+
+        """
+        Register a metric in the registry and notify all reporters.
+
+        Parameters:
+            metric (KafkaMetric):
+                The metric to register.
+
+        Complexity:
+            Time: O(r) where r is reporterCount
+            Space: O(1)
+        """
+
+        self.registryLock.acquire()
+        if self.metricCount >= MAX_METRICS:
+            self.registryLock.release()
+            return
+
+        I64 metricPtr = addressof metric
+        I64 slot = self.metricsAddress + self.metricCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" metricPtr ) : clobber( "memory" )
+        self.metricCount = self.metricCount + 1
+
+        I64 reporterIndex = 0
+        while reporterIndex < self.reporterCount:
+            I64 reporterSlot = self.reportersAddress + reporterIndex * 8
+            I64 reporterPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" reporterPtr ) : input( "r" reporterSlot ) : clobber()
+            ?MetricsReporter reporter = None
+            asm volatile "movq $1, $0" : output( "=r" reporter ) : input( "r" reporterPtr ) : clobber()
+            if reporter is not None:
+                reporter.metricAdded( metric )
+            reporterIndex = reporterIndex + 1
+
+        self.registryLock.release()
+
+    public function addMetricToSensor( self, Sensor sensor, MetricName metricName, Measurable measurable ) -> KafkaMetric:
+
+        """
+        Create a KafkaMetric, add it to the sensor, register it, and
+        return it.
+
+        Parameters:
+            sensor (Sensor):
+                The sensor to associate with.
+            metricName (MetricName):
+                Identity for the new metric.
+            measurable (Measurable):
+                The measurement source.
+
+        Returns:
+            KafkaMetric:
+                The created and registered metric.
+
+        Complexity:
+            Time: O(r) where r is reporterCount
+            Space: O(1)
+        """
+
+        KafkaMetric metric = new KafkaMetric( metricName, measurable, self.defaultConfig )
+        sensor.addMetric( metric )
+        self.registerMetric( metric )
+        return metric
+
+    public function getDefaultConfig( self ) -> MetricConfig:
+
+        """
+        Returns:
+            MetricConfig:
+                The default metric configuration.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.defaultConfig
+
+    public function getSensorCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of registered sensors.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.sensorCount
+
+    public function getMetricCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of registered metrics.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.metricCount
+
+    public function close( self ) -> Void:
+
+        """
+        Close all reporters and release registry storage.
+
+        Complexity:
+            Time: O(r + s) where r=reporters, s=sensors
+            Space: O(1)
+        """
+
+        self.registryLock.acquire()
+
+        I64 reporterIndex = 0
+        while reporterIndex < self.reporterCount:
+            I64 reporterSlot = self.reportersAddress + reporterIndex * 8
+            I64 reporterPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" reporterPtr ) : input( "r" reporterSlot ) : clobber()
+            ?MetricsReporter reporter = None
+            asm volatile "movq $1, $0" : output( "=r" reporter ) : input( "r" reporterPtr ) : clobber()
+            if reporter is not None:
+                reporter.close()
+            reporterIndex = reporterIndex + 1
+
+        I64 sensorIndex = 0
+        while sensorIndex < self.sensorCount:
+            I64 sensorSlot = self.sensorsAddress + sensorIndex * 8
+            I64 sensorPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" sensorPtr ) : input( "r" sensorSlot ) : clobber()
+            ?Sensor sensor = None
+            asm volatile "movq $1, $0" : output( "=r" sensor ) : input( "r" sensorPtr ) : clobber()
+            sensor.destroy()
+            sensorIndex = sensorIndex + 1
+
+        dealloc( self.sensorNamesAddress )
+        dealloc( self.sensorsAddress )
+        dealloc( self.metricsAddress )
+        dealloc( self.reportersAddress )
+        self.sensorNamesAddress = 0
+        self.sensorsAddress = 0
+        self.metricsAddress = 0
+        self.reportersAddress = 0
+
+        self.registryLock.release()
+
+export {
+    Metrics
+}
