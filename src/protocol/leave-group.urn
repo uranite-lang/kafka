@@ -1,0 +1,129 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/leave-group.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka LeaveGroup request/response (API key 13). Allows a consumer to
+# gracefully leave a consumer group, triggering an immediate rebalance
+# rather than waiting for the session timeout.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.leave_group
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, writeCompactString,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class LeaveGroupRequest:
+
+    """
+    Kafka LeaveGroup request. Sent when a consumer is shutting down
+    or being removed from the group.
+    """
+
+    public I64 apiVersion
+    public String groupId
+    public String memberId
+
+    public function LeaveGroupRequest( self, I64 apiVersion, String groupId, String memberId ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            groupId (String):
+                The consumer group ID.
+            memberId (String):
+                The member ID leaving the group.
+        """
+
+        self.apiVersion = apiVersion
+        self.groupId = groupId
+        self.memberId = memberId
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the LeaveGroup request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is total string lengths
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 4
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+            writeCompactString( buffer, self.memberId )
+            writeTaggedFields( buffer )
+        else:
+            writeString( buffer, self.groupId )
+            writeString( buffer, self.memberId )
+
+public class LeaveGroupResponse:
+
+    """
+    Decoded LeaveGroup response with error code and throttle time.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+
+    public function LeaveGroupResponse( self ) -> Void:
+
+        """
+        Construct an empty LeaveGroup response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a LeaveGroup response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = apiVersion >= 4
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        self.errorCode = buffer.getI16()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    LeaveGroupRequest,
+    LeaveGroupResponse
+}
