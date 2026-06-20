@@ -1,0 +1,96 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/mechanism.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL mechanism interface for Kafka authentication. Each mechanism
+# implements a multi-step challenge-response protocol. The connection
+# layer drives the exchange by calling authBytes() to get the client
+# message, then receive() with the server's response.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.mechanism
+
+public interface SaslMechanism:
+
+    """
+    Interface for SASL authentication mechanisms. Implementations handle
+    the mechanism-specific byte encoding and challenge-response logic.
+    """
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Return the IANA-registered mechanism name (e.g., "PLAIN",
+        "SCRAM-SHA-256", "OAUTHBEARER").
+
+        Returns:
+            String:
+                The mechanism name.
+        """
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Generate the next client authentication message. Returns the
+        base address of the message bytes. The caller reads the length
+        from authBytesLength().
+
+        Returns:
+            I64:
+                Base address of the authentication bytes.
+        """
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Return the length of the current authentication message.
+
+        Returns:
+            I64:
+                Length in bytes.
+        """
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's authentication response. Returns True if
+        authentication is complete (either success or final step).
+
+        Parameters:
+            serverBytesAddress (I64):
+                Base address of the server's response bytes.
+            serverBytesLength (I64):
+                Length of the server's response in bytes.
+
+        Returns:
+            Boolean:
+                True if the authentication exchange is complete.
+        """
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Check whether the authentication exchange has completed
+        successfully.
+
+        Returns:
+            Boolean:
+                True if authenticated.
+        """
+
+export {
+    SaslMechanism
+}
