@@ -1,0 +1,578 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/types.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka wire protocol type serialization. Implements read and write functions
+# for all Kafka protocol primitive types: nullable and non-nullable strings,
+# byte arrays, compact variants (unsigned varint-prefixed), tagged fields,
+# and boolean encoding. These map directly to the types in the Kafka protocol
+# specification (KIP-482 for flexible versions).
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.types
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.binary import copyBytes
+from uranite.functions.builtin import ptrToString
+
+public function writeString( BinaryBuffer buffer, String value ) -> Void:
+
+    """
+    Write a Kafka protocol string: Int16 length prefix followed by UTF-8
+    bytes. Used in non-flexible protocol versions.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        value (String):
+            The string to serialize.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(1)
+    """
+
+    I64 stringLength = stringLen( value )
+    I64 stringAddress = stringToPtr( value )
+    buffer.putI16( stringLength )
+    buffer.putBytes( stringAddress, stringLength )
+
+public function writeNullableString( BinaryBuffer buffer, ?String value ) -> Void:
+
+    """
+    Write a nullable Kafka protocol string. A null string is encoded as
+    length -1. Non-null strings use Int16 length prefix + UTF-8 bytes.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        value (?String):
+            The string to serialize, or None for null.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(1)
+    """
+
+    if value is None:
+        buffer.putI16( -1 )
+        return
+    I64 stringAddress = stringToPtr( value )
+    I64 stringLength = 0
+    I64 scanOffset = 0
+    while readByteAt( stringAddress, scanOffset ) != 0:
+        stringLength = stringLength + 1
+        scanOffset = scanOffset + 1
+    buffer.putI16( stringLength )
+    buffer.putBytes( stringAddress, stringLength )
+
+public function readString( BinaryBuffer buffer ) -> String:
+
+    """
+    Read a Kafka protocol string: Int16 length prefix followed by UTF-8
+    bytes. Returns the decoded string.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        String:
+            The decoded string.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(n)
+    """
+
+    I64 stringLength = buffer.getI16()
+    if stringLength <= 0:
+        return ""
+    I64 stringBuffer = alloc( stringLength + 1 )
+    buffer.getBytes( stringBuffer, stringLength )
+    writeByteAt( stringBuffer, stringLength, 0 )
+    return ptrToString( stringBuffer )
+
+public function readNullableString( BinaryBuffer buffer ) -> ?String:
+
+    """
+    Read a nullable Kafka protocol string. Returns None when the length
+    prefix is -1.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        ?String:
+            The decoded string, or None if the wire representation was null.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(n)
+    """
+
+    I64 stringLength = buffer.getI16()
+    if stringLength < 0:
+        return None
+    if stringLength == 0:
+        return ""
+    I64 stringBuffer = alloc( stringLength + 1 )
+    buffer.getBytes( stringBuffer, stringLength )
+    writeByteAt( stringBuffer, stringLength, 0 )
+    return ptrToString( stringBuffer )
+
+public function writeCompactString( BinaryBuffer buffer, String value ) -> Void:
+
+    """
+    Write a compact Kafka protocol string (flexible versions). Uses an
+    unsigned varint for the length, encoding (length + 1) so that 0
+    represents null.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        value (String):
+            The string to serialize.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(1)
+    """
+
+    I64 stringLength = stringLen( value )
+    I64 stringAddress = stringToPtr( value )
+    buffer.putUnsignedVarI32( stringLength + 1 )
+    buffer.putBytes( stringAddress, stringLength )
+
+public function writeCompactNullableString( BinaryBuffer buffer, ?String value ) -> Void:
+
+    """
+    Write a compact nullable Kafka protocol string. Null is encoded as
+    unsigned varint 0.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        value (?String):
+            The string to serialize, or None for null.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(1)
+    """
+
+    if value is None:
+        buffer.putUnsignedVarI32( 0 )
+        return
+    I64 stringAddress = stringToPtr( value )
+    I64 stringLength = 0
+    I64 scanOffset = 0
+    while readByteAt( stringAddress, scanOffset ) != 0:
+        stringLength = stringLength + 1
+        scanOffset = scanOffset + 1
+    buffer.putUnsignedVarI32( stringLength + 1 )
+    buffer.putBytes( stringAddress, stringLength )
+
+public function readCompactString( BinaryBuffer buffer ) -> String:
+
+    """
+    Read a compact Kafka protocol string. The length is encoded as
+    unsigned varint minus 1.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        String:
+            The decoded string.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(n)
+    """
+
+    I64 encodedLength = buffer.getUnsignedVarI32()
+    I64 stringLength = encodedLength - 1
+    if stringLength <= 0:
+        return ""
+    I64 stringBuffer = alloc( stringLength + 1 )
+    buffer.getBytes( stringBuffer, stringLength )
+    writeByteAt( stringBuffer, stringLength, 0 )
+    return ptrToString( stringBuffer )
+
+public function readCompactNullableString( BinaryBuffer buffer ) -> ?String:
+
+    """
+    Read a compact nullable Kafka protocol string. Returns None when the
+    encoded length is 0.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        ?String:
+            The decoded string, or None if the wire representation was null.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(n)
+    """
+
+    I64 encodedLength = buffer.getUnsignedVarI32()
+    if encodedLength == 0:
+        return None
+    I64 stringLength = encodedLength - 1
+    if stringLength == 0:
+        return ""
+    I64 stringBuffer = alloc( stringLength + 1 )
+    buffer.getBytes( stringBuffer, stringLength )
+    writeByteAt( stringBuffer, stringLength, 0 )
+    return ptrToString( stringBuffer )
+
+public function writeBytes( BinaryBuffer buffer, I64 dataAddress, I64 dataLength ) -> Void:
+
+    """
+    Write a Kafka protocol byte array: Int32 length prefix followed by
+    raw bytes.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        dataAddress (I64):
+            Base address of the byte data.
+        dataLength (I64):
+            Number of bytes to write.
+
+    Complexity:
+        Time: O(n) where n is dataLength
+        Space: O(1)
+    """
+
+    buffer.putI32( dataLength )
+    buffer.putBytes( dataAddress, dataLength )
+
+public function writeNullableBytes( BinaryBuffer buffer, I64 dataAddress, I64 dataLength ) -> Void:
+
+    """
+    Write a nullable Kafka protocol byte array. Null is encoded as
+    length -1. Pass dataLength < 0 to write null.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        dataAddress (I64):
+            Base address of the byte data (ignored if null).
+        dataLength (I64):
+            Number of bytes to write, or -1 for null.
+
+    Complexity:
+        Time: O(n) where n is dataLength
+        Space: O(1)
+    """
+
+    if dataLength < 0:
+        buffer.putI32( -1 )
+        return
+    buffer.putI32( dataLength )
+    buffer.putBytes( dataAddress, dataLength )
+
+public function readBytes( BinaryBuffer buffer, I64 destinationAddress ) -> I64:
+
+    """
+    Read a Kafka protocol byte array: Int32 length prefix followed by
+    raw bytes. Reads into the caller-provided buffer.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+        destinationAddress (I64):
+            Address to write the decoded bytes into. Caller must ensure
+            sufficient space.
+
+    Returns:
+        I64:
+            Number of bytes read, or -1 if the wire representation was null.
+
+    Complexity:
+        Time: O(n) where n is byte array length
+        Space: O(1)
+    """
+
+    I64 dataLength = buffer.getI32()
+    if dataLength <= 0:
+        return dataLength
+    buffer.getBytes( destinationAddress, dataLength )
+    return dataLength
+
+public function writeCompactBytes( BinaryBuffer buffer, I64 dataAddress, I64 dataLength ) -> Void:
+
+    """
+    Write a compact Kafka protocol byte array (flexible versions).
+    Length encoded as unsigned varint of (dataLength + 1).
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        dataAddress (I64):
+            Base address of the byte data.
+        dataLength (I64):
+            Number of bytes to write.
+
+    Complexity:
+        Time: O(n) where n is dataLength
+        Space: O(1)
+    """
+
+    buffer.putUnsignedVarI32( dataLength + 1 )
+    buffer.putBytes( dataAddress, dataLength )
+
+public function writeCompactNullableBytes( BinaryBuffer buffer, I64 dataAddress, I64 dataLength ) -> Void:
+
+    """
+    Write a compact nullable byte array. Null encoded as unsigned varint 0.
+    Pass dataLength < 0 to write null.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        dataAddress (I64):
+            Base address of the byte data (ignored if null).
+        dataLength (I64):
+            Number of bytes to write, or -1 for null.
+
+    Complexity:
+        Time: O(n) where n is dataLength
+        Space: O(1)
+    """
+
+    if dataLength < 0:
+        buffer.putUnsignedVarI32( 0 )
+        return
+    buffer.putUnsignedVarI32( dataLength + 1 )
+    buffer.putBytes( dataAddress, dataLength )
+
+public function readCompactBytes( BinaryBuffer buffer, I64 destinationAddress ) -> I64:
+
+    """
+    Read a compact byte array from a flexible-version response.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+        destinationAddress (I64):
+            Address to write the decoded bytes.
+
+    Returns:
+        I64:
+            Number of bytes read, or -1 if null.
+
+    Complexity:
+        Time: O(n) where n is byte array length
+        Space: O(1)
+    """
+
+    I64 encodedLength = buffer.getUnsignedVarI32()
+    if encodedLength == 0:
+        return -1
+    I64 dataLength = encodedLength - 1
+    if dataLength > 0:
+        buffer.getBytes( destinationAddress, dataLength )
+    return dataLength
+
+public function writeBoolean( BinaryBuffer buffer, Boolean value ) -> Void:
+
+    """
+    Write a Kafka protocol boolean as a single byte (1 for true, 0 for false).
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        value (Boolean):
+            The boolean value to encode.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    if value:
+        buffer.putI8( 1 )
+    else:
+        buffer.putI8( 0 )
+
+public function readBoolean( BinaryBuffer buffer ) -> Boolean:
+
+    """
+    Read a Kafka protocol boolean from a single byte.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        Boolean:
+            True if the byte was non-zero, False otherwise.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 value = buffer.getI8()
+    return value != 0
+
+public function writeArrayLength( BinaryBuffer buffer, I64 arrayLength ) -> Void:
+
+    """
+    Write a Kafka protocol array length prefix (Int32).
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        arrayLength (I64):
+            Number of elements in the array. Use -1 for null arrays.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    buffer.putI32( arrayLength )
+
+public function readArrayLength( BinaryBuffer buffer ) -> I64:
+
+    """
+    Read a Kafka protocol array length prefix (Int32).
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        I64:
+            Number of elements, or -1 for null arrays.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    return buffer.getI32()
+
+public function writeCompactArrayLength( BinaryBuffer buffer, I64 arrayLength ) -> Void:
+
+    """
+    Write a compact Kafka protocol array length (flexible versions).
+    Encodes (arrayLength + 1) as unsigned varint, so 0 means null.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+        arrayLength (I64):
+            Number of elements. Use -1 for null arrays.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    buffer.putUnsignedVarI32( arrayLength + 1 )
+
+public function readCompactArrayLength( BinaryBuffer buffer ) -> I64:
+
+    """
+    Read a compact array length from a flexible-version response.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Returns:
+        I64:
+            Number of elements, or -1 for null arrays.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 encodedLength = buffer.getUnsignedVarI32()
+    return encodedLength - 1
+
+public function writeTaggedFields( BinaryBuffer buffer ) -> Void:
+
+    """
+    Write an empty tagged fields section for flexible-version requests.
+    Tagged fields are encoded as an unsigned varint count followed by
+    tag-length-value entries. An empty section is just the count 0.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write into.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    buffer.putUnsignedVarI32( 0 )
+
+public function skipTaggedFields( BinaryBuffer buffer ) -> Void:
+
+    """
+    Skip over tagged fields in a flexible-version response. Reads the
+    count and skips each tag-length-value entry by reading tag (uvarint),
+    size (uvarint), and advancing past size bytes.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read from.
+
+    Complexity:
+        Time: O(n) where n is number of tagged fields
+        Space: O(1)
+    """
+
+    I64 fieldCount = buffer.getUnsignedVarI32()
+    I64 fieldIndex = 0
+    while fieldIndex < fieldCount:
+        I64 fieldTag = buffer.getUnsignedVarI32()
+        I64 fieldSize = buffer.getUnsignedVarI32()
+        I64 skipIndex = 0
+        while skipIndex < fieldSize:
+            buffer.getI8()
+            skipIndex = skipIndex + 1
+        fieldIndex = fieldIndex + 1
+
+export {
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeCompactString, readCompactString,
+    writeCompactNullableString, readCompactNullableString,
+    writeBytes, readBytes,
+    writeNullableBytes,
+    writeCompactBytes, readCompactBytes,
+    writeCompactNullableBytes,
+    writeBoolean, readBoolean,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
