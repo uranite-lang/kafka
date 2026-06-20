@@ -1,0 +1,156 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/heartbeat.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka Heartbeat request/response (API key 12). Sent periodically by
+# group members to the coordinator to maintain group membership. If
+# heartbeats stop, the coordinator triggers a rebalance.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.heartbeat
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, writeCompactString,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class HeartbeatRequest:
+
+    """
+    Kafka Heartbeat request. Keeps a consumer group member alive with
+    the coordinator.
+    """
+
+    public I64 apiVersion
+    public String groupId
+    public I64 generationId
+    public String memberId
+    public ?String groupInstanceId
+
+    public function HeartbeatRequest( self, I64 apiVersion, String groupId, I64 generationId, String memberId ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            groupId (String):
+                The consumer group ID.
+            generationId (I64):
+                The current group generation.
+            memberId (String):
+                This member's ID.
+        """
+
+        self.apiVersion = apiVersion
+        self.groupId = groupId
+        self.generationId = generationId
+        self.memberId = memberId
+        self.groupInstanceId = None
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the Heartbeat request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is total string lengths
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 4
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.groupId )
+
+        buffer.putI32( self.generationId )
+
+        if flexible:
+            writeCompactString( buffer, self.memberId )
+        else:
+            writeString( buffer, self.memberId )
+
+        if self.apiVersion >= 3:
+            if flexible:
+                if self.groupInstanceId is None:
+                    buffer.putUnsignedVarI32( 0 )
+                else:
+                    writeCompactString( buffer, self.groupInstanceId )
+            else:
+                if self.groupInstanceId is None:
+                    buffer.putI16( -1 )
+                else:
+                    writeString( buffer, self.groupInstanceId )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+public class HeartbeatResponse:
+
+    """
+    Decoded Heartbeat response. Contains only an error code and
+    throttle time. A REBALANCE_IN_PROGRESS error signals the consumer
+    must rejoin the group.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+
+    public function HeartbeatResponse( self ) -> Void:
+
+        """
+        Construct an empty Heartbeat response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a Heartbeat response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = apiVersion >= 4
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        self.errorCode = buffer.getI16()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    HeartbeatRequest,
+    HeartbeatResponse
+}
