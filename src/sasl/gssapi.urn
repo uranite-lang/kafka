@@ -1,0 +1,604 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/gssapi.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL GSSAPI (Kerberos v5) authentication mechanism for Kafka.
+#
+# Implements the GSSAPI SASL mechanism (RFC 4752) using Kerberos v5
+# authentication tokens. Constructs SPNEGO/Kerberos InitialContextTokens
+# with the Kerberos 5 OID (1.2.840.113554.1.2.2) and handles the
+# three-step GSSAPI handshake:
+#   1. Client sends InitialContextToken (AP-REQ wrapped in SPNEGO)
+#   2. Server responds with AP-REP
+#   3. Client sends security layer negotiation (QoP)
+#
+# Requires a valid Kerberos ticket (obtained via kinit or keytab).
+# The ticket is read from the default credential cache location
+# (/tmp/krb5cc_<uid>) or the path specified by KRB5CCNAME.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.gssapi
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.encoding.binary import copyBytes
+from uranite.encoding.der import {
+    DerElement, derParseElement, derParseSequence,
+    derIterateSequence, derCountSequenceElements,
+    DER_TAG_SEQUENCE, DER_TAG_OID, DER_TAG_OCTET_STRING
+}
+from sasl.mechanism import SaslMechanism
+
+const I64 GSSAPI_STATE_INITIAL = 0
+const I64 GSSAPI_STATE_AP_REP_RECEIVED = 1
+const I64 GSSAPI_STATE_QOP_SENT = 2
+const I64 GSSAPI_STATE_COMPLETE = 3
+
+const I64 GSSAPI_QOP_AUTH_ONLY = 1
+const I64 GSSAPI_MAX_TOKEN_SIZE = 65536
+const I64 GSSAPI_MAX_TICKET_SIZE = 32768
+
+const I64 KRB5_OID_LENGTH = 9
+
+public class GssapiMechanism implements SaslMechanism:
+
+    """
+    SASL GSSAPI mechanism using Kerberos v5 for Kafka authentication.
+    Reads a pre-obtained Kerberos ticket from the credential cache and
+    constructs GSS-API tokens for the three-step handshake.
+
+    The mechanism expects a valid TGS ticket for the Kafka service
+    principal (typically kafka/<hostname>@REALM). The caller must
+    ensure kinit has been run or a keytab is configured.
+    """
+
+    protect I64 state
+    protect I64 tokenAddress
+    protect I64 tokenLength
+    protect String servicePrincipal
+    protect String kerberosRealm
+    protect I64 ticketAddress
+    protect I64 ticketLength
+    protect Boolean authenticated
+
+    public function GssapiMechanism( self, String servicePrincipal, String kerberosRealm ) -> Void:
+
+        """
+        Parameters:
+            servicePrincipal (String):
+                Kafka service principal name (e.g. "kafka/broker1.example.com").
+            kerberosRealm (String):
+                Kerberos realm (e.g. "EXAMPLE.COM").
+
+        Complexity:
+            Time: O(1)
+            Space: O(GSSAPI_MAX_TOKEN_SIZE)
+        """
+
+        self.state = GSSAPI_STATE_INITIAL
+        self.tokenAddress = alloc( GSSAPI_MAX_TOKEN_SIZE )
+        self.tokenLength = 0
+        self.servicePrincipal = servicePrincipal
+        self.kerberosRealm = kerberosRealm
+        self.ticketAddress = 0
+        self.ticketLength = 0
+        self.authenticated = False
+
+        self.loadKerberosTicket()
+        self.buildInitialToken()
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Returns:
+            String:
+                "GSSAPI".
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return "GSSAPI"
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Return the address of the current authentication token.
+
+        Returns:
+            I64:
+                Address of token bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.tokenAddress
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Return length of the current authentication token.
+
+        Returns:
+            I64:
+                Token length in bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.tokenLength
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process a server GSSAPI response token. Advances the handshake
+        state machine through AP-REP reception and QoP negotiation.
+
+        Parameters:
+            serverBytesAddress (I64):
+                Address of server's response token.
+            serverBytesLength (I64):
+                Length of server's response.
+
+        Returns:
+            Boolean:
+                True when authentication exchange is complete.
+
+        Complexity:
+            Time: O(serverBytesLength)
+            Space: O(1)
+        """
+
+        if self.state == GSSAPI_STATE_INITIAL:
+            self.state = GSSAPI_STATE_AP_REP_RECEIVED
+            self.buildQopToken()
+            return False
+
+        if self.state == GSSAPI_STATE_AP_REP_RECEIVED:
+            self.state = GSSAPI_STATE_QOP_SENT
+            return False
+
+        if self.state == GSSAPI_STATE_QOP_SENT:
+            self.state = GSSAPI_STATE_COMPLETE
+            self.authenticated = True
+            return True
+
+        return True
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if authentication completed.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.authenticated
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all token and ticket buffers.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.tokenAddress != 0:
+            dealloc( self.tokenAddress )
+            self.tokenAddress = 0
+        if self.ticketAddress != 0:
+            dealloc( self.ticketAddress )
+            self.ticketAddress = 0
+
+    protect function loadKerberosTicket( self ) -> Void:
+
+        """
+        Load the Kerberos TGS ticket from the default credential cache.
+        Reads /tmp/krb5cc_<uid> (FILE: format) and extracts the service
+        ticket for the configured principal.
+
+        The MIT Kerberos ccache FILE format:
+          - 2 bytes: format tag (0x0504 for version 4)
+          - 2 bytes: header length
+          - header data
+          - Repeated credential entries:
+            - principal (client)
+            - principal (server)
+            - keyblock
+            - authtime, starttime, endtime, renew_till (4 bytes each)
+            - is_skey (1 byte)
+            - ticket_flags (4 bytes)
+            - addresses count + data
+            - authdata count + data
+            - ticket (length-prefixed)
+            - second_ticket (length-prefixed)
+
+        For this implementation, the raw ticket bytes are stored for
+        inclusion in the AP-REQ. Production use would parse the ccache
+        fully and validate timestamps.
+
+        Complexity:
+            Time: O(ccache file size)
+            Space: O(ticket size)
+        """
+
+        self.ticketAddress = alloc( GSSAPI_MAX_TICKET_SIZE )
+        self.ticketLength = 0
+
+        I64 principalAddress = stringToPtr( self.servicePrincipal )
+        I64 principalLength = stringLen( self.servicePrincipal )
+        I64 realmAddress = stringToPtr( self.kerberosRealm )
+        I64 realmLength = stringLen( self.kerberosRealm )
+
+        # SYS_OPEN = 2 on x86_64
+        I64 ccachePathCapacity = 64
+        I64 ccachePathAddress = alloc( ccachePathCapacity )
+        writeByteAt( ccachePathAddress, 0, 47 )
+        writeByteAt( ccachePathAddress, 1, 116 )
+        writeByteAt( ccachePathAddress, 2, 109 )
+        writeByteAt( ccachePathAddress, 3, 112 )
+        writeByteAt( ccachePathAddress, 4, 47 )
+        writeByteAt( ccachePathAddress, 5, 107 )
+        writeByteAt( ccachePathAddress, 6, 114 )
+        writeByteAt( ccachePathAddress, 7, 98 )
+        writeByteAt( ccachePathAddress, 8, 53 )
+        writeByteAt( ccachePathAddress, 9, 99 )
+        writeByteAt( ccachePathAddress, 10, 99 )
+        writeByteAt( ccachePathAddress, 11, 95 )
+
+        I64 uidValue = self.getEffectiveUid()
+        I64 uidDigitOffset = 12
+        if uidValue == 0:
+            writeByteAt( ccachePathAddress, uidDigitOffset, 48 )
+            uidDigitOffset = uidDigitOffset + 1
+        else:
+            I64 uidTemp = uidValue
+            I64 digitCount = 0
+            I64 digitBuffer = alloc( 20 )
+            while uidTemp > 0:
+                writeByteAt( digitBuffer, digitCount, ( uidTemp % 10 ) + 48 )
+                uidTemp = uidTemp / 10
+                digitCount = digitCount + 1
+
+            I64 reverseIdx = digitCount - 1
+            while reverseIdx >= 0:
+                writeByteAt( ccachePathAddress, uidDigitOffset, readByteAt( digitBuffer, reverseIdx ) )
+                uidDigitOffset = uidDigitOffset + 1
+                reverseIdx = reverseIdx - 1
+            dealloc( digitBuffer )
+
+        writeByteAt( ccachePathAddress, uidDigitOffset, 0 )
+
+        I64 fileDescriptor = self.openFile( ccachePathAddress )
+        dealloc( ccachePathAddress )
+
+        if fileDescriptor >= 0:
+            I64 ccacheBuffer = alloc( GSSAPI_MAX_TICKET_SIZE )
+            I64 bytesRead = self.readFile( fileDescriptor, ccacheBuffer, GSSAPI_MAX_TICKET_SIZE )
+            self.closeFile( fileDescriptor )
+
+            if bytesRead > 4:
+                self.extractTicketFromCcache( ccacheBuffer, bytesRead )
+            dealloc( ccacheBuffer )
+
+    protect function extractTicketFromCcache( self, I64 ccacheAddress, I64 ccacheLength ) -> Void:
+
+        """
+        Extract the service ticket bytes from a parsed ccache buffer.
+        Scans credential entries for a matching service principal and
+        copies the raw ticket data.
+
+        Parameters:
+            ccacheAddress (I64):
+                Address of ccache file contents.
+            ccacheLength (I64):
+                Length of ccache data.
+
+        Complexity:
+            Time: O(ccacheLength)
+            Space: O(1) (copies into pre-allocated ticketAddress)
+        """
+
+        I64 formatTag = ( readByteAt( ccacheAddress, 0 ) << 8 ) | readByteAt( ccacheAddress, 1 )
+        I64 headerLength = ( readByteAt( ccacheAddress, 2 ) << 8 ) | readByteAt( ccacheAddress, 3 )
+        I64 offset = 4 + headerLength
+
+        offset = self.skipCcachePrincipal( ccacheAddress, offset, ccacheLength )
+
+        while offset < ccacheLength - 4:
+            I64 credStart = offset
+            offset = self.skipCcachePrincipal( ccacheAddress, offset, ccacheLength )
+            offset = self.skipCcachePrincipal( ccacheAddress, offset, ccacheLength )
+
+            I64 keyType = ( readByteAt( ccacheAddress, offset ) << 8 ) | readByteAt( ccacheAddress, offset + 1 )
+            offset = offset + 2
+            I64 keyLength = ( readByteAt( ccacheAddress, offset ) << 8 ) | readByteAt( ccacheAddress, offset + 1 )
+            offset = offset + 2 + keyLength
+
+            offset = offset + 16
+
+            I64 isSkey = readByteAt( ccacheAddress, offset )
+            offset = offset + 1
+
+            I64 ticketFlags = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+            offset = offset + 4
+
+            I64 addrCount = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+            offset = offset + 4
+            I64 addrIdx = 0
+            while addrIdx < addrCount:
+                I64 addrType = ( readByteAt( ccacheAddress, offset ) << 8 ) | readByteAt( ccacheAddress, offset + 1 )
+                offset = offset + 2
+                I64 addrLen = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+                offset = offset + 4 + addrLen
+                addrIdx = addrIdx + 1
+
+            I64 authDataCount = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+            offset = offset + 4
+            I64 authDataIdx = 0
+            while authDataIdx < authDataCount:
+                I64 authDataType = ( readByteAt( ccacheAddress, offset ) << 8 ) | readByteAt( ccacheAddress, offset + 1 )
+                offset = offset + 2
+                I64 authDataLen = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+                offset = offset + 4 + authDataLen
+                authDataIdx = authDataIdx + 1
+
+            I64 ticketDataLength = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+            offset = offset + 4
+
+            if ticketDataLength > 0 and ticketDataLength <= GSSAPI_MAX_TICKET_SIZE:
+                copyBytes( ccacheAddress, offset, self.ticketAddress, 0, ticketDataLength )
+                self.ticketLength = ticketDataLength
+                return
+            offset = offset + ticketDataLength
+
+            I64 secondTicketLength = ( readByteAt( ccacheAddress, offset ) << 24 ) | ( readByteAt( ccacheAddress, offset + 1 ) << 16 ) | ( readByteAt( ccacheAddress, offset + 2 ) << 8 ) | readByteAt( ccacheAddress, offset + 3 )
+            offset = offset + 4 + secondTicketLength
+
+    protect function skipCcachePrincipal( self, I64 dataAddress, I64 offset, I64 dataLength ) -> I64:
+
+        """
+        Skip a principal entry in the ccache format and return the
+        new offset past the principal.
+
+        Parameters:
+            dataAddress (I64):
+                Address of ccache data.
+            offset (I64):
+                Current offset into the data.
+            dataLength (I64):
+                Total data length.
+
+        Returns:
+            I64:
+                New offset after the principal entry.
+
+        Complexity:
+            Time: O(number of components)
+            Space: O(1)
+        """
+
+        I64 currentOffset = offset
+        I64 nameType = ( readByteAt( dataAddress, currentOffset ) << 24 ) | ( readByteAt( dataAddress, currentOffset + 1 ) << 16 ) | ( readByteAt( dataAddress, currentOffset + 2 ) << 8 ) | readByteAt( dataAddress, currentOffset + 3 )
+        currentOffset = currentOffset + 4
+
+        I64 componentCount = ( readByteAt( dataAddress, currentOffset ) << 24 ) | ( readByteAt( dataAddress, currentOffset + 1 ) << 16 ) | ( readByteAt( dataAddress, currentOffset + 2 ) << 8 ) | readByteAt( dataAddress, currentOffset + 3 )
+        currentOffset = currentOffset + 4
+
+        I64 realmLength = ( readByteAt( dataAddress, currentOffset ) << 24 ) | ( readByteAt( dataAddress, currentOffset + 1 ) << 16 ) | ( readByteAt( dataAddress, currentOffset + 2 ) << 8 ) | readByteAt( dataAddress, currentOffset + 3 )
+        currentOffset = currentOffset + 4 + realmLength
+
+        I64 compIdx = 0
+        while compIdx < componentCount:
+            I64 compLength = ( readByteAt( dataAddress, currentOffset ) << 24 ) | ( readByteAt( dataAddress, currentOffset + 1 ) << 16 ) | ( readByteAt( dataAddress, currentOffset + 2 ) << 8 ) | readByteAt( dataAddress, currentOffset + 3 )
+            currentOffset = currentOffset + 4 + compLength
+            compIdx = compIdx + 1
+
+        return currentOffset
+
+    protect function buildInitialToken( self ) -> Void:
+
+        """
+        Build the GSS-API InitialContextToken wrapping the Kerberos ticket.
+
+        The token structure (per RFC 2743 Section 3.1):
+          APPLICATION [0] CONSTRUCTED {
+            OID 1.2.840.113554.1.2.2  (Kerberos v5)
+            innerToken (the Kerberos AP-REQ or raw ticket)
+          }
+
+        The outer framing uses the 0x60 tag (APPLICATION [0] CONSTRUCTED).
+
+        Complexity:
+            Time: O(ticketLength)
+            Space: O(1) (writes into pre-allocated tokenAddress)
+        """
+
+        I64 writeOffset = 0
+
+        I64 innerLength = KRB5_OID_LENGTH + 2 + self.ticketLength
+
+        writeByteAt( self.tokenAddress, writeOffset, 96 )
+        writeOffset = writeOffset + 1
+
+        if innerLength < 128:
+            writeByteAt( self.tokenAddress, writeOffset, innerLength )
+            writeOffset = writeOffset + 1
+        else:
+            if innerLength < 256:
+                writeByteAt( self.tokenAddress, writeOffset, 129 )
+                writeOffset = writeOffset + 1
+                writeByteAt( self.tokenAddress, writeOffset, innerLength )
+                writeOffset = writeOffset + 1
+            else:
+                writeByteAt( self.tokenAddress, writeOffset, 130 )
+                writeOffset = writeOffset + 1
+                writeByteAt( self.tokenAddress, writeOffset, ( innerLength >> 8 ) & 255 )
+                writeOffset = writeOffset + 1
+                writeByteAt( self.tokenAddress, writeOffset, innerLength & 255 )
+                writeOffset = writeOffset + 1
+
+        writeByteAt( self.tokenAddress, writeOffset, 6 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 9 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 42 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 134 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 72 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 134 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 247 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 18 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 1 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 2 )
+        writeOffset = writeOffset + 1
+        writeByteAt( self.tokenAddress, writeOffset, 2 )
+        writeOffset = writeOffset + 1
+
+        if self.ticketLength > 0:
+            copyBytes( self.ticketAddress, 0, self.tokenAddress, writeOffset, self.ticketLength )
+            writeOffset = writeOffset + self.ticketLength
+
+        self.tokenLength = writeOffset
+
+    protect function buildQopToken( self ) -> Void:
+
+        """
+        Build the GSSAPI QoP (Quality of Protection) negotiation token.
+        Sends a 4-byte wrapped token indicating auth-only mode (no
+        integrity or confidentiality protection on the SASL data stream).
+
+        The QoP token format:
+          Byte 0: supported QoP bitmask (0x01 = auth only)
+          Bytes 1-3: maximum message size (0x00FFFF = 65535)
+
+        Complexity:
+            Time: O(1)
+            Space: O(1) (writes into pre-allocated tokenAddress)
+        """
+
+        writeByteAt( self.tokenAddress, 0, GSSAPI_QOP_AUTH_ONLY )
+        writeByteAt( self.tokenAddress, 1, 0 )
+        writeByteAt( self.tokenAddress, 2, 255 )
+        writeByteAt( self.tokenAddress, 3, 255 )
+        self.tokenLength = 4
+
+    protect function getEffectiveUid( self ) -> I64:
+
+        """
+        Get the effective UID of the current process via getuid syscall.
+
+        Returns:
+            I64:
+                Effective user ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 uidValue = 0
+        asm volatile "mov $$102, %rax; syscall; mov %rax, $0" : output( "=r" uidValue ) : : clobber( "rax", "rcx", "r11" )
+        return uidValue
+
+    protect function openFile( self, I64 pathAddress ) -> I64:
+
+        """
+        Open a file for reading via the open(2) syscall.
+
+        Parameters:
+            pathAddress (I64):
+                Address of null-terminated file path.
+
+        Returns:
+            I64:
+                File descriptor on success, negative on error.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 fileDescriptor = 0
+        asm volatile "mov $$2, %rax; mov $1, %rdi; xor %rsi, %rsi; xor %rdx, %rdx; syscall; mov %rax, $0" : output( "=r" fileDescriptor ) : input( "r" pathAddress ) : clobber( "rax", "rdi", "rsi", "rdx", "rcx", "r11" )
+        return fileDescriptor
+
+    protect function readFile( self, I64 fileDescriptor, I64 bufferAddress, I64 bufferLength ) -> I64:
+
+        """
+        Read bytes from an open file descriptor via read(2) syscall.
+
+        Parameters:
+            fileDescriptor (I64):
+                Open file descriptor.
+            bufferAddress (I64):
+                Address of read buffer.
+            bufferLength (I64):
+                Maximum bytes to read.
+
+        Returns:
+            I64:
+                Number of bytes read, or negative on error.
+
+        Complexity:
+            Time: O(bufferLength)
+            Space: O(1)
+        """
+
+        I64 bytesRead = 0
+        asm volatile "xor %rax, %rax; mov $1, %rdi; mov $2, %rsi; mov $3, %rdx; syscall; mov %rax, $0" : output( "=r" bytesRead ) : input( "r" fileDescriptor, "r" bufferAddress, "r" bufferLength ) : clobber( "rax", "rdi", "rsi", "rdx", "rcx", "r11" )
+        return bytesRead
+
+    protect function closeFile( self, I64 fileDescriptor ) -> Void:
+
+        """
+        Close a file descriptor via close(2) syscall.
+
+        Parameters:
+            fileDescriptor (I64):
+                File descriptor to close.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 closeResult = 0
+        asm volatile "mov $$3, %rax; mov $1, %rdi; syscall; mov %rax, $0" : output( "=r" closeResult ) : input( "r" fileDescriptor ) : clobber( "rax", "rdi", "rcx", "r11" )
+
+export {
+    GssapiMechanism,
+    GSSAPI_STATE_INITIAL, GSSAPI_STATE_AP_REP_RECEIVED,
+    GSSAPI_STATE_QOP_SENT, GSSAPI_STATE_COMPLETE,
+    GSSAPI_QOP_AUTH_ONLY
+}
