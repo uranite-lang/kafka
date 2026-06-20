@@ -1,0 +1,33 @@
+package testing
+
+from metrics.quota import Quota, upperBound, lowerBound
+from uranite.testing.assertions import {
+    assertEqualI64, assertTrue, assertFalse
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Metrics Quota Tests ===" )
+
+    Quota upper = upperBound( 1000 )
+    assertEqualI64( 1000, upper.bound, "upper bound value" )
+    assertTrue( upper.isUpper, "upper is upper" )
+    putsln( "upperBound OK" )
+
+    Quota lower = lowerBound( 500 )
+    assertEqualI64( 500, lower.bound, "lower bound value" )
+    assertFalse( lower.isUpper, "lower is not upper" )
+    putsln( "lowerBound OK" )
+
+    assertFalse( upper.isViolated( 999 ), "upper: 999 not violated" )
+    assertFalse( upper.isViolated( 1000 ), "upper: 1000 not violated" )
+    assertTrue( upper.isViolated( 1001 ), "upper: 1001 violated" )
+    putsln( "upper.isViolated OK" )
+
+    assertFalse( lower.isViolated( 501 ), "lower: 501 not violated" )
+    assertFalse( lower.isViolated( 500 ), "lower: 500 not violated" )
+    assertTrue( lower.isViolated( 499 ), "lower: 499 violated" )
+    putsln( "lower.isViolated OK" )
+
+    putsln( "=== All Kafka Metrics Quota Tests Passed ===" )
+    return 0
