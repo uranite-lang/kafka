@@ -1,0 +1,548 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/stats.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Concrete statistic implementations: Avg, Count, Max, Min, Rate,
+# Total, WindowedCount. All implement both Stat and Measurable for
+# use as sensor stats that can also be directly measured.
+#
+# Values use fixed-point I64 scaled by 1000 (e.g., 1500 = 1.5).
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.stats
+
+from uranite.memory.allocator import alloc, dealloc
+from metrics.metric-config import MetricConfig
+from metrics.stat import Stat
+from metrics.measurable import Measurable
+
+const I64 MAX_SAMPLE_BINS = 16
+
+public class SampleBin:
+
+    """
+    A time-windowed sample bin that accumulates a sum and count
+    within a specific time range.
+    """
+
+    public I64 startTimeMs
+    public I64 sum
+    public I64 count
+
+    public function SampleBin( self ) -> Void:
+
+        """
+        Construct an empty sample bin.
+        """
+
+        self.startTimeMs = 0
+        self.sum = 0
+        self.count = 0
+
+    public function reset( self, I64 startTimeMs ) -> Void:
+
+        """
+        Reset this bin for a new time window.
+
+        Parameters:
+            startTimeMs (I64):
+                Start time of the new window.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.startTimeMs = startTimeMs
+        self.sum = 0
+        self.count = 0
+
+public class Avg implements Stat, Measurable:
+
+    """
+    Computes the arithmetic mean over the sampling window.
+    """
+
+    protect I64 sampleCount
+    protect I64 samplesAddress
+    protect I64 currentSampleIndex
+
+    public function Avg( self ) -> Void:
+
+        """
+        Construct an average statistic.
+        """
+
+        self.sampleCount = 0
+        self.samplesAddress = alloc( MAX_SAMPLE_BINS * 24 )
+        self.currentSampleIndex = 0
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Record a value into the current sample bin.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Value to record.
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.advanceWindow( config, currentTimeMs )
+        I64 binOffset = self.currentSampleIndex * 24
+        I64 sumAddress = self.samplesAddress + binOffset + 8
+        I64 countAddress = self.samplesAddress + binOffset + 16
+        I64 currentSum = 0
+        I64 currentCount = 0
+        asm volatile "movq ($1), $0" : output( "=r" currentSum ) : input( "r" sumAddress ) : clobber()
+        asm volatile "movq ($1), $0" : output( "=r" currentCount ) : input( "r" countAddress ) : clobber()
+        currentSum = currentSum + value
+        currentCount = currentCount + 1
+        asm volatile "movq $1, ($0)" : output() : input( "r" sumAddress, "r" currentSum ) : clobber( "memory" )
+        asm volatile "movq $1, ($0)" : output() : input( "r" countAddress, "r" currentCount ) : clobber( "memory" )
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Compute the average across all active sample bins.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            I64:
+                Average value (scaled by 1000).
+
+        Complexity:
+            Time: O(s) where s is number of samples
+            Space: O(1)
+        """
+
+        I64 totalSum = 0
+        I64 totalCount = 0
+        I64 windowMs = config.timeWindowMs
+        I64 binIndex = 0
+        while binIndex < config.samples and binIndex < MAX_SAMPLE_BINS:
+            I64 binOffset = binIndex * 24
+            I64 startAddress = self.samplesAddress + binOffset
+            I64 startTime = 0
+            asm volatile "movq ($1), $0" : output( "=r" startTime ) : input( "r" startAddress ) : clobber()
+            if currentTimeMs - startTime <= windowMs:
+                I64 sumAddress = self.samplesAddress + binOffset + 8
+                I64 countAddress = self.samplesAddress + binOffset + 16
+                I64 binSum = 0
+                I64 binCount = 0
+                asm volatile "movq ($1), $0" : output( "=r" binSum ) : input( "r" sumAddress ) : clobber()
+                asm volatile "movq ($1), $0" : output( "=r" binCount ) : input( "r" countAddress ) : clobber()
+                totalSum = totalSum + binSum
+                totalCount = totalCount + binCount
+            binIndex = binIndex + 1
+
+        if totalCount == 0:
+            return 0
+        return totalSum / totalCount
+
+    protect function advanceWindow( self, MetricConfig config, I64 currentTimeMs ) -> Void:
+
+        """
+        Advance to a new sample bin if the current one has expired.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 sampleWindowMs = config.sampleWindowMs()
+        I64 binOffset = self.currentSampleIndex * 24
+        I64 startAddress = self.samplesAddress + binOffset
+        I64 startTime = 0
+        asm volatile "movq ($1), $0" : output( "=r" startTime ) : input( "r" startAddress ) : clobber()
+
+        if currentTimeMs - startTime >= sampleWindowMs:
+            self.currentSampleIndex = ( self.currentSampleIndex + 1 ) % config.samples
+            I64 newBinOffset = self.currentSampleIndex * 24
+            I64 newStartAddress = self.samplesAddress + newBinOffset
+            I64 newSumAddress = self.samplesAddress + newBinOffset + 8
+            I64 newCountAddress = self.samplesAddress + newBinOffset + 16
+            asm volatile "movq $1, ($0)" : output() : input( "r" newStartAddress, "r" currentTimeMs ) : clobber( "memory" )
+            I64 zero = 0
+            asm volatile "movq $1, ($0)" : output() : input( "r" newSumAddress, "r" zero ) : clobber( "memory" )
+            asm volatile "movq $1, ($0)" : output() : input( "r" newCountAddress, "r" zero ) : clobber( "memory" )
+
+            if self.sampleCount < config.samples:
+                self.sampleCount = self.sampleCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release sample storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.samplesAddress != 0:
+            dealloc( self.samplesAddress )
+            self.samplesAddress = 0
+
+public class Count implements Stat, Measurable:
+
+    """
+    Counts the number of recorded values.
+    """
+
+    protect I64 totalCount
+
+    public function Count( self ) -> Void:
+
+        """
+        Construct a counter at zero.
+        """
+
+        self.totalCount = 0
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Increment the count.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Ignored — counts occurrences.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.totalCount = self.totalCount + 1
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Return the total count.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            I64:
+                Total number of recordings.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.totalCount
+
+public class Max implements Stat, Measurable:
+
+    """
+    Tracks the maximum recorded value.
+    """
+
+    protect I64 maxValue
+    protect Boolean hasValue
+
+    public function Max( self ) -> Void:
+
+        """
+        Construct with no initial value.
+        """
+
+        self.maxValue = 0
+        self.hasValue = False
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Record a value, updating the maximum if larger.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Value to compare.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if not self.hasValue or value > self.maxValue:
+            self.maxValue = value
+            self.hasValue = True
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Return the maximum value.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            I64:
+                Maximum recorded value.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if not self.hasValue:
+            return 0
+        return self.maxValue
+
+public class Min implements Stat, Measurable:
+
+    """
+    Tracks the minimum recorded value.
+    """
+
+    protect I64 minValue
+    protect Boolean hasValue
+
+    public function Min( self ) -> Void:
+
+        """
+        Construct with no initial value.
+        """
+
+        self.minValue = 0
+        self.hasValue = False
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Record a value, updating the minimum if smaller.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Value to compare.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if not self.hasValue or value < self.minValue:
+            self.minValue = value
+            self.hasValue = True
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Return the minimum value.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            I64:
+                Minimum recorded value.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if not self.hasValue:
+            return 0
+        return self.minValue
+
+public class Total implements Stat, Measurable:
+
+    """
+    Accumulates the sum of all recorded values.
+    """
+
+    protect I64 totalValue
+
+    public function Total( self ) -> Void:
+
+        """
+        Construct with zero total.
+        """
+
+        self.totalValue = 0
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Add a value to the running total.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Value to add.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.totalValue = self.totalValue + value
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Return the total sum.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            I64:
+                Sum of all recorded values.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.totalValue
+
+public class Rate implements Stat, Measurable:
+
+    """
+    Computes the rate of recorded values per time unit over the
+    sampling window. Internally uses windowed sum / elapsed time.
+    """
+
+    protect I64 windowSum
+    protect I64 windowStartMs
+    protect I64 timeUnitMs
+
+    public function Rate( self, I64 timeUnitMs ) -> Void:
+
+        """
+        Parameters:
+            timeUnitMs (I64):
+                Time unit for rate calculation (e.g., 1000 for per-second).
+        """
+
+        self.windowSum = 0
+        self.windowStartMs = 0
+        self.timeUnitMs = timeUnitMs
+
+    public function record( self, MetricConfig config, I64 value, I64 currentTimeMs ) -> Void:
+
+        """
+        Record a value for rate calculation.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            value (I64):
+                Value to record.
+            currentTimeMs (I64):
+                Current time.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.windowStartMs == 0:
+            self.windowStartMs = currentTimeMs
+
+        I64 elapsed = currentTimeMs - self.windowStartMs
+        if elapsed > config.timeWindowMs:
+            self.windowSum = value
+            self.windowStartMs = currentTimeMs
+        else:
+            self.windowSum = self.windowSum + value
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Compute the rate: sum / elapsed * timeUnit.
+
+        Parameters:
+            config (MetricConfig):
+                Metric configuration.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            I64:
+                Rate value (scaled by 1000).
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.windowStartMs == 0:
+            return 0
+        I64 elapsed = currentTimeMs - self.windowStartMs
+        if elapsed <= 0:
+            return 0
+        return ( self.windowSum * self.timeUnitMs * 1000 ) / elapsed
+
+export {
+    SampleBin,
+    Avg,
+    Count,
+    Max,
+    Min,
+    Total,
+    Rate
+}
