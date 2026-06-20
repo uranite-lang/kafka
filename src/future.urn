@@ -1,0 +1,303 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/future.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Callback-based future for asynchronous Kafka operations. KafkaFuture
+# holds a result or error that will be set at some point by a background
+# thread. Callers can either block waiting for the result or register
+# callbacks to be invoked when the result arrives.
+#
+# States:
+#   PENDING   — no result yet
+#   SUCCEEDED — result available
+#   FAILED    — error occurred
+#
+# Thread safety: all state transitions protected by a Spinlock.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.future
+
+from uranite.os.sync.spinlock import Spinlock
+from uranite.memory.allocator import alloc, dealloc
+
+const I64 STATE_PENDING = 0
+const I64 STATE_SUCCEEDED = 1
+const I64 STATE_FAILED = 2
+
+const I64 MAX_CALLBACKS = 16
+
+public class KafkaFuture:
+
+    """
+    A thread-safe future that holds a result address or error code
+    set asynchronously. Supports up to MAX_CALLBACKS registered
+    callbacks that fire on completion.
+    """
+
+    protect Spinlock stateLock
+    protect I64 state
+    protect I64 resultAddress
+    protect I64 errorCode
+    protect String errorMessage
+    protect I64 callbackCount
+    protect I64 callbacksAddress
+
+    public function KafkaFuture( self ) -> Void:
+
+        """
+        Construct a pending future.
+        """
+
+        self.stateLock = new Spinlock()
+        self.state = STATE_PENDING
+        self.resultAddress = 0
+        self.errorCode = 0
+        self.errorMessage = ""
+        self.callbackCount = 0
+        self.callbacksAddress = alloc( MAX_CALLBACKS * 8 )
+
+    public function isPending( self ) -> Boolean:
+
+        """
+        Check if this future has not yet completed.
+
+        Returns:
+            Boolean:
+                True if still pending.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.state == STATE_PENDING
+
+    public function isSucceeded( self ) -> Boolean:
+
+        """
+        Check if this future completed successfully.
+
+        Returns:
+            Boolean:
+                True if result is available.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.state == STATE_SUCCEEDED
+
+    public function isFailed( self ) -> Boolean:
+
+        """
+        Check if this future completed with an error.
+
+        Returns:
+            Boolean:
+                True if error occurred.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.state == STATE_FAILED
+
+    public function succeed( self, I64 resultAddress ) -> Void:
+
+        """
+        Set the result and transition to SUCCEEDED state. Fires all
+        registered callbacks.
+
+        Parameters:
+            resultAddress (I64):
+                Address of the result value.
+
+        Complexity:
+            Time: O(c) where c is callbackCount
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.state != STATE_PENDING:
+            self.stateLock.release()
+            return
+        self.resultAddress = resultAddress
+        self.state = STATE_SUCCEEDED
+        I64 savedCallbackCount = self.callbackCount
+        self.stateLock.release()
+
+        self.fireCallbacks()
+
+    public function fail( self, I64 errorCode, String errorMessage ) -> Void:
+
+        """
+        Set the error and transition to FAILED state. Fires all
+        registered callbacks.
+
+        Parameters:
+            errorCode (I64):
+                Kafka error code.
+            errorMessage (String):
+                Human-readable error description.
+
+        Complexity:
+            Time: O(c) where c is callbackCount
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.state != STATE_PENDING:
+            self.stateLock.release()
+            return
+        self.errorCode = errorCode
+        self.errorMessage = errorMessage
+        self.state = STATE_FAILED
+        self.stateLock.release()
+
+        self.fireCallbacks()
+
+    public function getResult( self ) -> I64:
+
+        """
+        Get the result address. Only valid when isSucceeded() is True.
+
+        Returns:
+            I64:
+                Address of the result value.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.resultAddress
+
+    public function getErrorCode( self ) -> I64:
+
+        """
+        Get the error code. Only valid when isFailed() is True.
+
+        Returns:
+            I64:
+                The Kafka error code.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.errorCode
+
+    public function getErrorMessage( self ) -> String:
+
+        """
+        Get the error message. Only valid when isFailed() is True.
+
+        Returns:
+            String:
+                The error description.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.errorMessage
+
+    public function addCallback( self, I64 callbackFunctionAddress ) -> Void:
+
+        """
+        Register a callback to be called when this future completes.
+        The callback receives the future's address as its single I64
+        argument. If the future is already complete, the callback fires
+        immediately.
+
+        Parameters:
+            callbackFunctionAddress (I64):
+                Address of a function(I64) -> Void callback.
+
+        Complexity:
+            Time: O(1) unless already complete, then O(1) for invoke
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.state != STATE_PENDING:
+            self.stateLock.release()
+            I64 futureAddress = addressof self
+            asm volatile "callq *$0" : output() : input( "r" callbackFunctionAddress, "{rdi}" futureAddress ) : clobber( "memory", "rax", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11" )
+            return
+
+        if self.callbackCount < MAX_CALLBACKS:
+            I64 slot = self.callbacksAddress + self.callbackCount * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" callbackFunctionAddress ) : clobber( "memory" )
+            self.callbackCount = self.callbackCount + 1
+
+        self.stateLock.release()
+
+    protect function fireCallbacks( self ) -> Void:
+
+        """
+        Invoke all registered callbacks with this future's address.
+
+        Complexity:
+            Time: O(c) where c is callbackCount
+            Space: O(1)
+        """
+
+        I64 futureAddress = addressof self
+        I64 callbackIndex = 0
+        while callbackIndex < self.callbackCount:
+            I64 slot = self.callbacksAddress + callbackIndex * 8
+            I64 callbackFunctionAddress = 0
+            asm volatile "movq ($1), $0" : output( "=r" callbackFunctionAddress ) : input( "r" slot ) : clobber()
+            asm volatile "callq *$0" : output() : input( "r" callbackFunctionAddress, "{rdi}" futureAddress ) : clobber( "memory", "rax", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11" )
+            callbackIndex = callbackIndex + 1
+
+    public function blockUntilComplete( self ) -> Void:
+
+        """
+        Spin-wait until the future transitions out of PENDING state.
+        Yields the CPU in the spin loop via PAUSE instruction.
+
+        Complexity:
+            Time: O(unbounded) — waits for completion
+            Space: O(1)
+        """
+
+        while self.state == STATE_PENDING:
+            asm volatile "pause" : output() : input() : clobber()
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release callback storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.callbacksAddress != 0:
+            dealloc( self.callbacksAddress )
+            self.callbacksAddress = 0
+
+export {
+    STATE_PENDING, STATE_SUCCEEDED, STATE_FAILED,
+    KafkaFuture
+}
