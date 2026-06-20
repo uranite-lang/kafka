@@ -1,0 +1,45 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Re-exports the complete Kafka metrics framework.
+#
+
+package kafka.metrics
+
+from metrics.metric-name import MetricName
+from metrics.metric-config import {
+    TIME_UNIT_MILLISECONDS, TIME_UNIT_SECONDS, TIME_UNIT_MINUTES,
+    DEFAULT_SAMPLES, DEFAULT_WINDOW_MS,
+    MetricConfig
+}
+from metrics.measurable import Measurable
+from metrics.stat import Stat
+from metrics.compound-stat import NamedMeasurable, CompoundStat
+from metrics.kafka-metric import KafkaMetric
+from metrics.quota import Quota, upperBound, lowerBound
+from metrics.reporter import MetricsReporter, DictReporter
+from metrics.sensor import Sensor
+from metrics.stats import SampleBin, Avg, Count, Max, Min, Total, Rate
+from metrics.metrics import Metrics
+
+export {
+    MetricName,
+    TIME_UNIT_MILLISECONDS, TIME_UNIT_SECONDS, TIME_UNIT_MINUTES,
+    DEFAULT_SAMPLES, DEFAULT_WINDOW_MS,
+    MetricConfig,
+    Measurable,
+    Stat,
+    NamedMeasurable, CompoundStat,
+    KafkaMetric,
+    Quota, upperBound, lowerBound,
+    MetricsReporter, DictReporter,
+    Sensor,
+    SampleBin, Avg, Count, Max, Min, Total, Rate,
+    Metrics
+}
