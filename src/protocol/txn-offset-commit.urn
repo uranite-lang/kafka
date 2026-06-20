@@ -1,0 +1,477 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/txn-offset-commit.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka TxnOffsetCommit API (key 28). Commits consumer offsets within
+# a transaction. These offsets are committed atomically when the
+# transaction is committed, or discarded if the transaction is aborted.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.txnoffsetcommit
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from protocol.types import {
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeCompactString, readCompactString,
+    writeCompactNullableString, readCompactNullableString,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class TxnOffsetCommitPartition:
+
+    """
+    A single partition offset to commit within a transaction.
+    """
+
+    public I64 partitionIndex
+    public I64 committedOffset
+    public I64 committedLeaderEpoch
+    public String metadata
+
+    public function TxnOffsetCommitPartition( self, I64 partitionIndex, I64 committedOffset, String metadata ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                Partition index.
+            committedOffset (I64):
+                Offset to commit.
+            metadata (String):
+                Optional metadata string.
+        """
+
+        self.partitionIndex = partitionIndex
+        self.committedOffset = committedOffset
+        self.committedLeaderEpoch = -1
+        self.metadata = metadata
+
+public class TxnOffsetCommitTopic:
+
+    """
+    A topic with partitions for transactional offset commit.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionCapacity
+    public I64 partitionsAddress
+
+    public function TxnOffsetCommitTopic( self, String topicName ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Topic name.
+        """
+
+        self.topicName = topicName
+        self.partitionCount = 0
+        self.partitionCapacity = 8
+        self.partitionsAddress = alloc( self.partitionCapacity * 8 )
+
+    public function addPartition( self, I64 partitionIndex, I64 committedOffset, String metadata ) -> Void:
+
+        """
+        Add a partition offset to commit.
+
+        Parameters:
+            partitionIndex (I64):
+                Partition index.
+            committedOffset (I64):
+                Offset to commit.
+            metadata (String):
+                Optional metadata.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.partitionCount >= self.partitionCapacity:
+            I64 newCapacity = self.partitionCapacity * 2
+            I64 newAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.partitionCount:
+                I64 srcSlot = self.partitionsAddress + copyIndex * 8
+                I64 dstSlot = newAddress + copyIndex * 8
+                I64 partPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" partPtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = newAddress
+            self.partitionCapacity = newCapacity
+
+        TxnOffsetCommitPartition partition = new TxnOffsetCommitPartition( partitionIndex, committedOffset, metadata )
+        I64 partPtr = addressof partition
+        I64 slot = self.partitionsAddress + self.partitionCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" partPtr ) : clobber( "memory" )
+        self.partitionCount = self.partitionCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release partition array.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class TxnOffsetCommitRequest:
+
+    """
+    TxnOffsetCommit API request (key 28).
+    """
+
+    public I64 apiVersion
+    public String transactionalId
+    public String groupId
+    public I64 producerId
+    public I64 producerEpoch
+    public I64 generationId
+    public String memberId
+    public String groupInstanceId
+    public I64 topicCount
+    public I64 topicCapacity
+    public I64 topicsAddress
+
+    public function TxnOffsetCommitRequest( self, I64 apiVersion, String transactionalId, String groupId, I64 producerId, I64 producerEpoch ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version (0-3).
+            transactionalId (String):
+                The transactional ID.
+            groupId (String):
+                The consumer group ID.
+            producerId (I64):
+                The producer ID.
+            producerEpoch (I64):
+                The producer epoch.
+        """
+
+        self.apiVersion = apiVersion
+        self.transactionalId = transactionalId
+        self.groupId = groupId
+        self.producerId = producerId
+        self.producerEpoch = producerEpoch
+        self.generationId = -1
+        self.memberId = ""
+        self.groupInstanceId = ""
+        self.topicCount = 0
+        self.topicCapacity = 4
+        self.topicsAddress = alloc( self.topicCapacity * 8 )
+
+    public function addTopic( self, TxnOffsetCommitTopic topic ) -> Void:
+
+        """
+        Add a topic with partitions for offset commit.
+
+        Parameters:
+            topic (TxnOffsetCommitTopic):
+                The topic to add.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.topicCount >= self.topicCapacity:
+            I64 newCapacity = self.topicCapacity * 2
+            I64 newAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.topicCount:
+                I64 srcSlot = self.topicsAddress + copyIndex * 8
+                I64 dstSlot = newAddress + copyIndex * 8
+                I64 topicPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" topicPtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.topicsAddress )
+            self.topicsAddress = newAddress
+            self.topicCapacity = newCapacity
+
+        I64 topicPtr = addressof topic
+        I64 slot = self.topicsAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" topicPtr ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the TxnOffsetCommit request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t * p) where t=topics, p=partitions per topic
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        if flexible:
+            writeCompactString( buffer, self.transactionalId )
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.transactionalId )
+            writeString( buffer, self.groupId )
+
+        buffer.putI64( self.producerId )
+        buffer.putI16( self.producerEpoch )
+
+        if self.apiVersion >= 3:
+            buffer.putI32( self.generationId )
+            writeCompactString( buffer, self.memberId )
+            writeCompactNullableString( buffer, self.groupInstanceId )
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 slot = self.topicsAddress + topicIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" slot ) : clobber()
+            ?TxnOffsetCommitTopic topic = None
+            asm volatile "movq $1, $0" : output( "=r" topic ) : input( "r" topicPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, topic.topicName )
+                writeCompactArrayLength( buffer, topic.partitionCount )
+            else:
+                writeString( buffer, topic.topicName )
+                writeArrayLength( buffer, topic.partitionCount )
+
+            I64 partIndex = 0
+            while partIndex < topic.partitionCount:
+                I64 partSlot = topic.partitionsAddress + partIndex * 8
+                I64 partPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
+                ?TxnOffsetCommitPartition partition = None
+                asm volatile "movq $1, $0" : output( "=r" partition ) : input( "r" partPtr ) : clobber()
+
+                buffer.putI32( partition.partitionIndex )
+                buffer.putI64( partition.committedOffset )
+
+                if self.apiVersion >= 2:
+                    buffer.putI32( partition.committedLeaderEpoch )
+
+                if flexible:
+                    writeCompactNullableString( buffer, partition.metadata )
+                else:
+                    writeNullableString( buffer, partition.metadata )
+
+                if flexible:
+                    writeTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release topic array and partitions.
+
+        Complexity:
+            Time: O(t)
+            Space: O(1)
+        """
+
+        if self.topicsAddress != 0:
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                I64 slot = self.topicsAddress + topicIndex * 8
+                I64 topicPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" slot ) : clobber()
+                ?TxnOffsetCommitTopic topic = None
+                asm volatile "movq $1, $0" : output( "=r" topic ) : input( "r" topicPtr ) : clobber()
+                topic.destroy()
+                topicIndex = topicIndex + 1
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+public class TxnOffsetCommitPartitionResponse:
+
+    """
+    Per-partition result from TxnOffsetCommit response.
+    """
+
+    public I64 partitionIndex
+    public I64 errorCode
+
+    public function TxnOffsetCommitPartitionResponse( self, I64 partitionIndex, I64 errorCode ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                Partition index.
+            errorCode (I64):
+                Error code (0 for success).
+        """
+
+        self.partitionIndex = partitionIndex
+        self.errorCode = errorCode
+
+public class TxnOffsetCommitResponse:
+
+    """
+    TxnOffsetCommit API response with per-topic-partition results.
+    """
+
+    public I64 apiVersion
+    public I64 throttleTimeMs
+    public I64 topicCount
+    public I64 topicNamesAddress
+    public I64 topicPartitionCountsAddress
+    public I64 topicPartitionsAddress
+
+    public function TxnOffsetCommitResponse( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for decoding.
+        """
+
+        self.apiVersion = apiVersion
+        self.throttleTimeMs = 0
+        self.topicCount = 0
+        self.topicNamesAddress = 0
+        self.topicPartitionCountsAddress = 0
+        self.topicPartitionsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Decode a TxnOffsetCommit response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+
+        Complexity:
+            Time: O(t * p) where t=topics, p=partitions per topic
+            Space: O(t * p)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        self.throttleTimeMs = buffer.getI32()
+
+        if flexible:
+            self.topicCount = readCompactArrayLength( buffer )
+        else:
+            self.topicCount = readArrayLength( buffer )
+
+        if self.topicCount > 0:
+            self.topicPartitionsAddress = alloc( self.topicCount * 8 )
+            self.topicPartitionCountsAddress = alloc( self.topicCount * 8 )
+
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                if flexible:
+                    readCompactString( buffer )
+                else:
+                    readString( buffer )
+
+                I64 partitionCount = 0
+                if flexible:
+                    partitionCount = readCompactArrayLength( buffer )
+                else:
+                    partitionCount = readArrayLength( buffer )
+
+                I64 countSlot = self.topicPartitionCountsAddress + topicIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" countSlot, "r" partitionCount ) : clobber( "memory" )
+
+                I64 partitionsAddress = 0
+                if partitionCount > 0:
+                    partitionsAddress = alloc( partitionCount * 8 )
+                    I64 partIndex = 0
+                    while partIndex < partitionCount:
+                        I64 partitionIndex = buffer.getI32()
+                        I64 errorCode = buffer.getI16()
+
+                        if flexible:
+                            skipTaggedFields( buffer )
+
+                        TxnOffsetCommitPartitionResponse partResp = new TxnOffsetCommitPartitionResponse( partitionIndex, errorCode )
+                        I64 partPtr = addressof partResp
+                        I64 partSlot = partitionsAddress + partIndex * 8
+                        asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partPtr ) : clobber( "memory" )
+                        partIndex = partIndex + 1
+
+                I64 partArraySlot = self.topicPartitionsAddress + topicIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partArraySlot, "r" partitionsAddress ) : clobber( "memory" )
+
+                if flexible:
+                    skipTaggedFields( buffer )
+                topicIndex = topicIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release response resources.
+
+        Complexity:
+            Time: O(t)
+            Space: O(1)
+        """
+
+        if self.topicPartitionsAddress != 0:
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                I64 partArraySlot = self.topicPartitionsAddress + topicIndex * 8
+                I64 partitionsAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" partitionsAddress ) : input( "r" partArraySlot ) : clobber()
+                if partitionsAddress != 0:
+                    dealloc( partitionsAddress )
+                topicIndex = topicIndex + 1
+            dealloc( self.topicPartitionsAddress )
+            self.topicPartitionsAddress = 0
+        if self.topicPartitionCountsAddress != 0:
+            dealloc( self.topicPartitionCountsAddress )
+            self.topicPartitionCountsAddress = 0
+
+export {
+    TxnOffsetCommitPartition,
+    TxnOffsetCommitTopic,
+    TxnOffsetCommitRequest,
+    TxnOffsetCommitPartitionResponse,
+    TxnOffsetCommitResponse
+}
