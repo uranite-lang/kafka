@@ -1,0 +1,128 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/header.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka protocol request and response header encoding. The Kafka wire
+# protocol defines three request header versions (v0, v1, v2) and two
+# response header versions (v0, v1). Flexible versions (v2 request,
+# v1 response) include tagged fields per KIP-482.
+#
+# Request Header v0: api_key(I16) + api_version(I16) + correlation_id(I32)
+# Request Header v1: v0 + client_id(String)
+# Request Header v2: v1 + tagged_fields
+# Response Header v0: correlation_id(I32)
+# Response Header v1: correlation_id(I32) + tagged_fields
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.header
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import writeString, writeTaggedFields, skipTaggedFields
+
+public function writeRequestHeader( BinaryBuffer buffer, I64 apiKey, I64 apiVersion, I64 correlationId, String clientId, I64 headerVersion ) -> Void:
+
+    """
+    Write a Kafka request header into the buffer. The header version
+    determines which fields are included:
+      - v0: api_key, api_version, correlation_id
+      - v1: v0 + client_id
+      - v2: v1 + tagged_fields (flexible versions)
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Target buffer to write the header into.
+        apiKey (I64):
+            The API key identifying the request type.
+        apiVersion (I64):
+            The API version for the request.
+        correlationId (I64):
+            Unique identifier to correlate request with response.
+        clientId (String):
+            Client identifier string (used in v1+ headers).
+        headerVersion (I64):
+            The header version to encode (0, 1, or 2).
+
+    Complexity:
+        Time: O(n) where n is clientId length
+        Space: O(1)
+    """
+
+    buffer.putI16( apiKey )
+    buffer.putI16( apiVersion )
+    buffer.putI32( correlationId )
+    if headerVersion >= 1:
+        writeString( buffer, clientId )
+    if headerVersion >= 2:
+        writeTaggedFields( buffer )
+
+public function readResponseHeader( BinaryBuffer buffer, I64 headerVersion ) -> I64:
+
+    """
+    Read a Kafka response header from the buffer. Returns the correlation
+    ID. For header version 1 (flexible), also skips tagged fields.
+
+    Parameters:
+        buffer (BinaryBuffer):
+            Source buffer to read the header from.
+        headerVersion (I64):
+            The response header version (0 or 1).
+
+    Returns:
+        I64:
+            The correlation ID from the response.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 correlationId = buffer.getI32()
+    if headerVersion >= 1:
+        skipTaggedFields( buffer )
+    return correlationId
+
+public function requestHeaderSize( I64 clientIdLength, I64 headerVersion ) -> I64:
+
+    """
+    Calculate the byte size of a request header for pre-allocation.
+
+    Parameters:
+        clientIdLength (I64):
+            Length of the client ID string in bytes.
+        headerVersion (I64):
+            The header version (0, 1, or 2).
+
+    Returns:
+        I64:
+            The total byte size of the encoded header.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 headerSize = 8
+    if headerVersion >= 1:
+        headerSize = headerSize + 2 + clientIdLength
+    if headerVersion >= 2:
+        headerSize = headerSize + 1
+    return headerSize
+
+export {
+    writeRequestHeader,
+    readResponseHeader,
+    requestHeaderSize
+}

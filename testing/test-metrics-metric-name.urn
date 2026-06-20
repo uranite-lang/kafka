@@ -1,0 +1,31 @@
+package testing
+
+from metrics.metric-name import MetricName
+from uranite.testing.assertions import {
+    assertEqualI64, assertEqualStr
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Metrics MetricName Tests ===" )
+
+    MetricName metricName = new MetricName( "producer-metrics", "record-send-rate", "Average number of records sent per second" )
+    assertEqualStr( "producer-metrics", metricName.group, "MetricName group" )
+    assertEqualStr( "record-send-rate", metricName.name, "MetricName name" )
+    assertEqualStr( "Average number of records sent per second", metricName.description, "MetricName description" )
+    assertEqualI64( 0, metricName.tagCount, "initial tagCount 0" )
+    putsln( "constructor OK" )
+
+    metricName.addTag( "client-id", "my-producer" )
+    assertEqualI64( 1, metricName.tagCount, "tagCount after 1 addTag" )
+    putsln( "addTag 1 OK" )
+
+    metricName.addTag( "topic", "my-topic" )
+    assertEqualI64( 2, metricName.tagCount, "tagCount after 2 addTag" )
+    putsln( "addTag 2 OK" )
+
+    metricName.destroy()
+    putsln( "destroy OK" )
+
+    putsln( "=== All Kafka Metrics MetricName Tests Passed ===" )
+    return 0

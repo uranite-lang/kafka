@@ -1,0 +1,332 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/structs.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Core data structures used throughout the Kafka client: topic-partition
+# identifiers, broker metadata, offset tracking, and consumer group
+# membership information.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.structs
+
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.net.socket import ipToInt
+
+public function parseIpv4String( String ipString ) -> I64:
+
+    """
+    Parse a dotted-decimal IPv4 string into a packed 32-bit integer
+    suitable for socket operations.
+
+    Parameters:
+        ipString (String):
+            IPv4 address in "A.B.C.D" format.
+
+    Returns:
+        I64:
+            Packed IPv4 address, or 0 if parsing fails.
+
+    Complexity:
+        Time: O(n) where n is string length
+        Space: O(1)
+    """
+
+    I64 stringAddress = stringToPtr( ipString )
+    I64 stringLength = stringLen( ipString )
+    I64 octet1 = 0
+    I64 octet2 = 0
+    I64 octet3 = 0
+    I64 octet4 = 0
+    I64 currentOctet = 0
+    I64 dotCount = 0
+    I64 charIndex = 0
+
+    while charIndex < stringLength:
+        I64 byteValue = readByteAt( stringAddress, charIndex )
+        if byteValue < 0:
+            byteValue = byteValue + 256
+        if byteValue == 46:
+            if dotCount == 0:
+                octet1 = currentOctet
+            if dotCount == 1:
+                octet2 = currentOctet
+            if dotCount == 2:
+                octet3 = currentOctet
+            currentOctet = 0
+            dotCount = dotCount + 1
+        else:
+            currentOctet = currentOctet * 10 + ( byteValue - 48 )
+        charIndex = charIndex + 1
+
+    octet4 = currentOctet
+
+    if dotCount != 3:
+        return 0
+
+    return ipToInt( octet1, octet2, octet3, octet4 )
+
+public class TopicPartition:
+
+    """
+    Immutable identifier for a topic-partition pair. Used as the primary
+    key for routing produce and fetch requests to partition leaders, and
+    for tracking consumer positions and committed offsets.
+    """
+
+    public String topic
+    public I64 partition
+
+    public function TopicPartition( self, String topic, I64 partition ) -> Void:
+
+        """
+        Parameters:
+            topic (String):
+                The topic name.
+            partition (I64):
+                The partition index (zero-based).
+        """
+
+        self.topic = topic
+        self.partition = partition
+
+public class BrokerMetadata:
+
+    """
+    Connection metadata for a single Kafka broker node. Used by the
+    client to route requests to the correct broker.
+    """
+
+    public I64 nodeId
+    public I64 ipAddress
+    public I64 port
+    public ?String rack
+
+    public function BrokerMetadata( self, I64 nodeId, I64 ipAddress, I64 port, ?String rack ) -> Void:
+
+        """
+        Parameters:
+            nodeId (I64):
+                The broker's node identifier.
+            ipAddress (I64):
+                IPv4 address as 32-bit packed integer.
+            port (I64):
+                The broker's listening port.
+            rack (?String):
+                Optional data center rack identifier.
+        """
+
+        self.nodeId = nodeId
+        self.ipAddress = ipAddress
+        self.port = port
+        self.rack = rack
+
+public class PartitionMetadata:
+
+    """
+    Metadata for a single topic partition including the leader broker,
+    replica set, and in-sync replica set.
+    """
+
+    public I64 partitionIndex
+    public I64 leaderId
+    public I64 leaderEpoch
+    public I64 replicaCount
+    public I64 replicasAddress
+    public I64 isrCount
+    public I64 isrAddress
+    public I64 errorCode
+
+    public function PartitionMetadata( self, I64 partitionIndex, I64 leaderId ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                The partition index.
+            leaderId (I64):
+                The node ID of the current leader broker.
+        """
+
+        self.partitionIndex = partitionIndex
+        self.leaderId = leaderId
+        self.leaderEpoch = -1
+        self.replicaCount = 0
+        self.replicasAddress = 0
+        self.isrCount = 0
+        self.isrAddress = 0
+        self.errorCode = 0
+
+public class OffsetAndMetadata:
+
+    """
+    A committed offset with optional metadata string. Stored per
+    topic-partition in the consumer group's offset storage.
+    """
+
+    public I64 offset
+    public ?String metadata
+    public I64 leaderEpoch
+
+    public function OffsetAndMetadata( self, I64 offset, ?String metadata ) -> Void:
+
+        """
+        Parameters:
+            offset (I64):
+                The committed offset value.
+            metadata (?String):
+                Optional metadata associated with this commit.
+        """
+
+        self.offset = offset
+        self.metadata = metadata
+        self.leaderEpoch = -1
+
+public class OffsetAndTimestamp:
+
+    """
+    An offset paired with its timestamp. Returned by the ListOffsets
+    API when seeking to a specific timestamp.
+    """
+
+    public I64 offset
+    public I64 timestamp
+    public I64 leaderEpoch
+
+    public function OffsetAndTimestamp( self, I64 offset, I64 timestamp ) -> Void:
+
+        """
+        Parameters:
+            offset (I64):
+                The offset at or after the requested timestamp.
+            timestamp (I64):
+                The timestamp of the record at this offset.
+        """
+
+        self.offset = offset
+        self.timestamp = timestamp
+        self.leaderEpoch = -1
+
+public class ConsumerRecord:
+
+    """
+    A single record consumed from Kafka. Contains all record metadata
+    plus key and value as raw byte addresses with lengths.
+    """
+
+    public String topic
+    public I64 partition
+    public I64 offset
+    public I64 timestamp
+    public I64 timestampType
+    public I64 keyAddress
+    public I64 keyLength
+    public I64 valueAddress
+    public I64 valueLength
+    public I64 headerCount
+    public I64 headersAddress
+    public I64 serializedKeySize
+    public I64 serializedValueSize
+
+    public function ConsumerRecord( self, String topic, I64 partition, I64 offset ) -> Void:
+
+        """
+        Parameters:
+            topic (String):
+                The topic this record came from.
+            partition (I64):
+                The partition this record came from.
+            offset (I64):
+                The record's offset within the partition.
+        """
+
+        self.topic = topic
+        self.partition = partition
+        self.offset = offset
+        self.timestamp = -1
+        self.timestampType = 0
+        self.keyAddress = 0
+        self.keyLength = -1
+        self.valueAddress = 0
+        self.valueLength = -1
+        self.headerCount = 0
+        self.headersAddress = 0
+        self.serializedKeySize = -1
+        self.serializedValueSize = -1
+
+public class RecordHeader:
+
+    """
+    A key-value header attached to a Kafka record. Keys are strings,
+    values are opaque byte arrays.
+    """
+
+    public String headerKey
+    public I64 valueAddress
+    public I64 valueLength
+
+    public function RecordHeader( self, String headerKey, I64 valueAddress, I64 valueLength ) -> Void:
+
+        """
+        Parameters:
+            headerKey (String):
+                The header key name.
+            valueAddress (I64):
+                Base address of the header value bytes.
+            valueLength (I64):
+                Length of the header value in bytes.
+        """
+
+        self.headerKey = headerKey
+        self.valueAddress = valueAddress
+        self.valueLength = valueLength
+
+public class RetryOptions:
+
+    """
+    Configuration for retry behavior on retriable errors. Controls
+    the maximum number of attempts and the backoff timing between
+    retries.
+    """
+
+    public I64 maxRetries
+    public I64 retryBackoffMs
+    public I64 retryBackoffMaxMs
+
+    public function RetryOptions( self, I64 maxRetries, I64 retryBackoffMs, I64 retryBackoffMaxMs ) -> Void:
+
+        """
+        Parameters:
+            maxRetries (I64):
+                Maximum number of retry attempts.
+            retryBackoffMs (I64):
+                Initial backoff time in milliseconds.
+            retryBackoffMaxMs (I64):
+                Maximum backoff time in milliseconds.
+        """
+
+        self.maxRetries = maxRetries
+        self.retryBackoffMs = retryBackoffMs
+        self.retryBackoffMaxMs = retryBackoffMaxMs
+
+export {
+    TopicPartition,
+    BrokerMetadata,
+    PartitionMetadata,
+    OffsetAndMetadata,
+    OffsetAndTimestamp,
+    ConsumerRecord,
+    RecordHeader,
+    RetryOptions
+}

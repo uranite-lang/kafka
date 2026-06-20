@@ -1,0 +1,138 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/end-txn.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka EndTxn request/response (API key 26). Commits or aborts a
+# transaction. The broker writes the transaction marker to all
+# participating partitions.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.end_txn
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, writeCompactString,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class EndTxnRequest:
+
+    """
+    Kafka EndTxn request. Commits or aborts a transaction identified
+    by the transactional ID, producer ID, and epoch.
+    """
+
+    public I64 apiVersion
+    public String transactionalId
+    public I64 producerId
+    public I64 producerEpoch
+    public Boolean committed
+
+    public function EndTxnRequest( self, I64 apiVersion, String transactionalId, I64 producerId, I64 producerEpoch, Boolean committed ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            transactionalId (String):
+                The transaction's ID.
+            producerId (I64):
+                The producer's assigned ID.
+            producerEpoch (I64):
+                The producer's current epoch.
+            committed (Boolean):
+                True to commit, False to abort.
+        """
+
+        self.apiVersion = apiVersion
+        self.transactionalId = transactionalId
+        self.producerId = producerId
+        self.producerEpoch = producerEpoch
+        self.committed = committed
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the EndTxn request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is transactionalId length
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        if flexible:
+            writeCompactString( buffer, self.transactionalId )
+        else:
+            writeString( buffer, self.transactionalId )
+
+        buffer.putI64( self.producerId )
+        buffer.putI16( self.producerEpoch )
+
+        if self.committed:
+            buffer.putI8( 1 )
+        else:
+            buffer.putI8( 0 )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+public class EndTxnResponse:
+
+    """
+    Decoded EndTxn response.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+
+    public function EndTxnResponse( self ) -> Void:
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode an EndTxn response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = apiVersion >= 3
+
+        self.throttleTimeMs = buffer.getI32()
+        self.errorCode = buffer.getI16()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    EndTxnRequest,
+    EndTxnResponse
+}

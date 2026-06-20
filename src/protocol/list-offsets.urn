@@ -1,0 +1,361 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/list-offsets.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka ListOffsets request/response (API key 2). Retrieves the earliest,
+# latest, or timestamp-based offset for topic partitions.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.list_offsets
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from protocol.types import {
+    writeString, readString,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+const I64 OFFSET_TIMESTAMP_LATEST = -1
+"""Fetch the latest (highest) offset."""
+
+const I64 OFFSET_TIMESTAMP_EARLIEST = -2
+"""Fetch the earliest (lowest) offset."""
+
+public class ListOffsetsPartition:
+
+    """
+    Per-partition parameters for a ListOffsets request.
+    """
+
+    public I64 partitionIndex
+    public I64 timestamp
+    public I64 currentLeaderEpoch
+
+    public function ListOffsetsPartition( self, I64 partitionIndex, I64 timestamp ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                The partition to query.
+            timestamp (I64):
+                Target timestamp. Use OFFSET_TIMESTAMP_LATEST (-1) or
+                OFFSET_TIMESTAMP_EARLIEST (-2) for boundaries.
+        """
+
+        self.partitionIndex = partitionIndex
+        self.timestamp = timestamp
+        self.currentLeaderEpoch = -1
+
+public class ListOffsetsTopic:
+
+    """
+    Per-topic grouping of partition entries in a ListOffsets request.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function ListOffsetsTopic( self, String topicName ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                The topic to query.
+        """
+
+        self.topicName = topicName
+        self.partitionCount = 0
+        self.partitionsAddress = alloc( 64 )
+
+    public function addPartition( self, ListOffsetsPartition partition ) -> Void:
+
+        """
+        Add a partition to query.
+
+        Parameters:
+            partition (ListOffsetsPartition):
+                The partition data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 partPtr = addressof partition
+        I64 slotAddress = self.partitionsAddress + self.partitionCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" partPtr ) : clobber( "memory" )
+        self.partitionCount = self.partitionCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate partition storage. """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class ListOffsetsRequest:
+
+    """
+    Kafka ListOffsets request.
+    """
+
+    public I64 apiVersion
+    public I64 replicaId
+    public I64 isolationLevel
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function ListOffsetsRequest( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+        """
+
+        self.apiVersion = apiVersion
+        self.replicaId = -1
+        self.isolationLevel = 0
+        self.topicCount = 0
+        self.topicsAddress = alloc( 64 )
+
+    public function addTopic( self, ListOffsetsTopic topic ) -> Void:
+
+        """
+        Add a topic to the request.
+
+        Parameters:
+            topic (ListOffsetsTopic):
+                The topic data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 topicPtr = addressof topic
+        I64 slotAddress = self.topicsAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" topicPtr ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the ListOffsets request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t*p) where t=topics, p=partitions
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 6
+
+        buffer.putI32( self.replicaId )
+
+        if self.apiVersion >= 2:
+            buffer.putI8( self.isolationLevel )
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+            ?ListOffsetsTopic topicData = None
+            asm volatile "movq $1, $0" : output( "=r" topicData ) : input( "r" topicPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, topicData.topicName )
+                writeCompactArrayLength( buffer, topicData.partitionCount )
+            else:
+                writeString( buffer, topicData.topicName )
+                writeArrayLength( buffer, topicData.partitionCount )
+
+            I64 partIndex = 0
+            while partIndex < topicData.partitionCount:
+                I64 partSlot = topicData.partitionsAddress + partIndex * 8
+                I64 partPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
+                ?ListOffsetsPartition partData = None
+                asm volatile "movq $1, $0" : output( "=r" partData ) : input( "r" partPtr ) : clobber()
+
+                buffer.putI32( partData.partitionIndex )
+
+                if self.apiVersion >= 4:
+                    buffer.putI32( partData.currentLeaderEpoch )
+
+                buffer.putI64( partData.timestamp )
+
+                if self.apiVersion == 0:
+                    buffer.putI32( 1 )
+
+                if flexible:
+                    writeTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate topic storage. """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+public class ListOffsetsPartitionResponse:
+
+    """
+    Per-partition response from a ListOffsets request.
+    """
+
+    public I64 partitionIndex
+    public I64 errorCode
+    public I64 timestamp
+    public I64 offset
+    public I64 leaderEpoch
+
+    public function ListOffsetsPartitionResponse( self ) -> Void:
+        self.partitionIndex = 0
+        self.errorCode = 0
+        self.timestamp = -1
+        self.offset = -1
+        self.leaderEpoch = -1
+
+public class ListOffsetsResponse:
+
+    """
+    Decoded ListOffsets response.
+    """
+
+    public I64 throttleTimeMs
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function ListOffsetsResponse( self ) -> Void:
+        self.throttleTimeMs = 0
+        self.topicCount = 0
+        self.topicsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a ListOffsets response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(t*p) where t=topics, p=partitions
+            Space: O(t*p)
+        """
+
+        Boolean flexible = apiVersion >= 6
+
+        if apiVersion >= 2:
+            self.throttleTimeMs = buffer.getI32()
+
+        I64 topicArrayLength = 0
+        if flexible:
+            topicArrayLength = readCompactArrayLength( buffer )
+        else:
+            topicArrayLength = readArrayLength( buffer )
+        if topicArrayLength < 0:
+            topicArrayLength = 0
+        self.topicCount = topicArrayLength
+
+        I64 topicIndex = 0
+        while topicIndex < topicArrayLength:
+            String topicName = ""
+            if flexible:
+                topicName = readCompactString( buffer )
+            else:
+                topicName = readString( buffer )
+
+            I64 partArrayLength = 0
+            if flexible:
+                partArrayLength = readCompactArrayLength( buffer )
+            else:
+                partArrayLength = readArrayLength( buffer )
+            if partArrayLength < 0:
+                partArrayLength = 0
+
+            I64 partIndex = 0
+            while partIndex < partArrayLength:
+                I64 partitionIndex = buffer.getI32()
+                I64 errorCode = buffer.getI16()
+
+                if apiVersion >= 1:
+                    I64 timestamp = buffer.getI64()
+                    I64 offset = buffer.getI64()
+                else:
+                    I64 oldOffsetCount = buffer.getI32()
+                    I64 oldOffsetIndex = 0
+                    while oldOffsetIndex < oldOffsetCount:
+                        buffer.getI64()
+                        oldOffsetIndex = oldOffsetIndex + 1
+
+                if apiVersion >= 4:
+                    I64 leaderEpoch = buffer.getI32()
+
+                if flexible:
+                    skipTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                skipTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate response storage. """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+export {
+    OFFSET_TIMESTAMP_LATEST, OFFSET_TIMESTAMP_EARLIEST,
+    ListOffsetsPartition,
+    ListOffsetsTopic,
+    ListOffsetsRequest,
+    ListOffsetsPartitionResponse,
+    ListOffsetsResponse
+}

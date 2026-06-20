@@ -1,0 +1,477 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/cluster.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Thread-safe cluster metadata cache. Tracks broker nodes, topic
+# partitions, partition leaders, controller, and cluster ID. Updated
+# from MetadataResponse and used by the client for request routing.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.cluster
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.encoding.binary import copyBytes
+from structs import BrokerMetadata, TopicPartition, PartitionMetadata
+
+const I64 MAX_BROKERS = 64
+const I64 MAX_TOPICS = 256
+const I64 MAX_PARTITIONS_PER_TOPIC = 256
+
+function addrToBrokerMetadata( I64 address ) -> BrokerMetadata:
+
+    """
+    Reinterpret a raw memory address as a BrokerMetadata object reference.
+
+    Parameters:
+        address (I64):
+            Memory address of a previously stored BrokerMetadata object.
+
+    Returns:
+        BrokerMetadata:
+            Object reference at the given address.
+    """
+
+    BrokerMetadata objectRef = new BrokerMetadata( 0, 0, 0, None )
+    asm volatile "movq $1, $0" : output( "=r" objectRef ) : input( "r" address ) : clobber()
+    return objectRef
+
+function addrToPartitionMetadata( I64 address ) -> PartitionMetadata:
+
+    """
+    Reinterpret a raw memory address as a PartitionMetadata object reference.
+
+    Parameters:
+        address (I64):
+            Memory address of a previously stored PartitionMetadata object.
+
+    Returns:
+        PartitionMetadata:
+            Object reference at the given address.
+    """
+
+    PartitionMetadata objectRef = new PartitionMetadata( 0, 0 )
+    asm volatile "movq $1, $0" : output( "=r" objectRef ) : input( "r" address ) : clobber()
+    return objectRef
+
+public class ClusterMetadata:
+
+    """
+    Thread-safe cache of Kafka cluster topology. All read and write
+    operations acquire the metadata lock. Leader lookups return the
+    broker node ID for a given topic-partition.
+    """
+
+    protect Spinlock metadataLock
+    protect I64 brokerCount
+    protect I64 brokersAddress
+    protect I64 topicCount
+    protect I64 topicNamesAddress
+    protect I64 topicPartitionCountsAddress
+    protect I64 topicPartitionsAddress
+    protect I64 controllerId
+    protect String clusterId
+    protect I64 metadataVersion
+
+    public function ClusterMetadata( self ) -> Void:
+
+        """
+        Construct an empty cluster metadata cache.
+        """
+
+        self.metadataLock = new Spinlock()
+        self.brokerCount = 0
+        self.brokersAddress = alloc( MAX_BROKERS * 8 )
+        self.topicCount = 0
+        self.topicNamesAddress = alloc( MAX_TOPICS * 8 )
+        self.topicPartitionCountsAddress = alloc( MAX_TOPICS * 8 )
+        self.topicPartitionsAddress = alloc( MAX_TOPICS * 8 )
+        self.controllerId = -1
+        self.clusterId = ""
+        self.metadataVersion = 0
+
+    public function updateBrokers( self, I64 brokerCount, I64 brokersArrayAddress ) -> Void:
+
+        """
+        Replace the broker list with new metadata.
+
+        Parameters:
+            brokerCount (I64):
+                Number of brokers.
+            brokersArrayAddress (I64):
+                Pointer array of BrokerMetadata objects.
+
+        Complexity:
+            Time: O(b) where b is brokerCount
+            Space: O(b)
+        """
+
+        self.metadataLock.acquire()
+        self.brokerCount = brokerCount
+        copyBytes( brokersArrayAddress, 0, self.brokersAddress, 0, brokerCount * 8 )
+        self.metadataVersion = self.metadataVersion + 1
+        self.metadataLock.release()
+
+    public function updateController( self, I64 controllerId ) -> Void:
+
+        """
+        Update the controller broker ID.
+
+        Parameters:
+            controllerId (I64):
+                Node ID of the current controller.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.metadataLock.acquire()
+        self.controllerId = controllerId
+        self.metadataLock.release()
+
+    public function updateClusterId( self, String clusterId ) -> Void:
+
+        """
+        Update the cluster ID string.
+
+        Parameters:
+            clusterId (String):
+                Cluster identifier from metadata response.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.metadataLock.acquire()
+        self.clusterId = clusterId
+        self.metadataLock.release()
+
+    public function setTopicPartitions( self, String topicName, I64 partitionCount, I64 partitionsArrayAddress ) -> Void:
+
+        """
+        Set or replace partition metadata for a topic.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionCount (I64):
+                Number of partitions.
+            partitionsArrayAddress (I64):
+                Pointer array of PartitionMetadata objects.
+
+        Complexity:
+            Time: O(p) where p is partitionCount
+            Space: O(p)
+        """
+
+        self.metadataLock.acquire()
+
+        I64 existingIndex = self.findTopicIndexUnsafe( topicName )
+        if existingIndex >= 0:
+            I64 partCountSlot = self.topicPartitionCountsAddress + existingIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" partCountSlot, "r" partitionCount ) : clobber( "memory" )
+
+            I64 partArraySlot = self.topicPartitionsAddress + existingIndex * 8
+            I64 oldPartAddress = 0
+            asm volatile "movq ($1), $0" : output( "=r" oldPartAddress ) : input( "r" partArraySlot ) : clobber()
+            if oldPartAddress != 0:
+                dealloc( oldPartAddress )
+
+            I64 newPartAddress = alloc( partitionCount * 8 )
+            copyBytes( partitionsArrayAddress, 0, newPartAddress, 0, partitionCount * 8 )
+            asm volatile "movq $1, ($0)" : output() : input( "r" partArraySlot, "r" newPartAddress ) : clobber( "memory" )
+        else:
+            if self.topicCount < MAX_TOPICS:
+                I64 nameAddress = stringToPtr( topicName )
+                I64 nameLength = stringLen( topicName )
+                I64 storedName = alloc( nameLength + 1 )
+                copyBytes( nameAddress, 0, storedName, 0, nameLength )
+                I64 nullAddress = storedName + nameLength
+                asm volatile "movb $1, ($0)" : output() : input( "r" nullAddress, "i" 0 ) : clobber( "memory" )
+
+                I64 nameSlot = self.topicNamesAddress + self.topicCount * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" nameSlot, "r" storedName ) : clobber( "memory" )
+
+                I64 partCountSlot = self.topicPartitionCountsAddress + self.topicCount * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partCountSlot, "r" partitionCount ) : clobber( "memory" )
+
+                I64 newPartAddress = alloc( partitionCount * 8 )
+                copyBytes( partitionsArrayAddress, 0, newPartAddress, 0, partitionCount * 8 )
+                I64 partArraySlot = self.topicPartitionsAddress + self.topicCount * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partArraySlot, "r" newPartAddress ) : clobber( "memory" )
+
+                self.topicCount = self.topicCount + 1
+
+        self.metadataVersion = self.metadataVersion + 1
+        self.metadataLock.release()
+
+    public function leaderForPartition( self, String topicName, I64 partitionIndex ) -> I64:
+
+        """
+        Find the leader broker node ID for a topic-partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            I64:
+                Node ID of the leader, or -1 if unknown.
+
+        Complexity:
+            Time: O(t) where t is topicCount for linear scan
+            Space: O(1)
+        """
+
+        self.metadataLock.acquire()
+        I64 topicIndex = self.findTopicIndexUnsafe( topicName )
+        if topicIndex < 0:
+            self.metadataLock.release()
+            return -1
+
+        I64 partCountSlot = self.topicPartitionCountsAddress + topicIndex * 8
+        I64 partCount = 0
+        asm volatile "movq ($1), $0" : output( "=r" partCount ) : input( "r" partCountSlot ) : clobber()
+
+        if partitionIndex < 0 or partitionIndex >= partCount:
+            self.metadataLock.release()
+            return -1
+
+        I64 partArraySlot = self.topicPartitionsAddress + topicIndex * 8
+        I64 partitionsAddress = 0
+        asm volatile "movq ($1), $0" : output( "=r" partitionsAddress ) : input( "r" partArraySlot ) : clobber()
+
+        I64 partSlot = partitionsAddress + partitionIndex * 8
+        I64 partPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
+        PartitionMetadata partition = addrToPartitionMetadata( partPtr )
+        I64 leaderId = partition.leaderId
+
+        self.metadataLock.release()
+        return leaderId
+
+    public function getBrokerCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of known brokers.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.brokerCount
+
+    public function getBroker( self, I64 brokerIndex ) -> BrokerMetadata:
+
+        """
+        Retrieve broker metadata by index.
+
+        Parameters:
+            brokerIndex (I64):
+                Zero-based index.
+
+        Returns:
+            BrokerMetadata:
+                The broker at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.brokersAddress + brokerIndex * 8
+        I64 brokerPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" brokerPtr ) : input( "r" slot ) : clobber()
+        BrokerMetadata broker = addrToBrokerMetadata( brokerPtr )
+        return broker
+
+    public function findBrokerById( self, I64 nodeId ) -> I64:
+
+        """
+        Find a broker's index by node ID.
+
+        Parameters:
+            nodeId (I64):
+                Broker node ID.
+
+        Returns:
+            I64:
+                Index of the broker, or -1 if not found.
+
+        Complexity:
+            Time: O(b) where b is brokerCount
+            Space: O(1)
+        """
+
+        I64 searchIndex = 0
+        while searchIndex < self.brokerCount:
+            I64 slot = self.brokersAddress + searchIndex * 8
+            I64 brokerPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" brokerPtr ) : input( "r" slot ) : clobber()
+            BrokerMetadata broker = addrToBrokerMetadata( brokerPtr )
+            if broker.nodeId == nodeId:
+                return searchIndex
+            searchIndex = searchIndex + 1
+        return -1
+
+    public function partitionCountForTopic( self, String topicName ) -> I64:
+
+        """
+        Get the number of partitions for a topic.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+
+        Returns:
+            I64:
+                Number of partitions, or -1 if unknown.
+
+        Complexity:
+            Time: O(t) where t is topicCount
+            Space: O(1)
+        """
+
+        self.metadataLock.acquire()
+        I64 topicIndex = self.findTopicIndexUnsafe( topicName )
+        if topicIndex < 0:
+            self.metadataLock.release()
+            return -1
+        I64 partCountSlot = self.topicPartitionCountsAddress + topicIndex * 8
+        I64 partCount = 0
+        asm volatile "movq ($1), $0" : output( "=r" partCount ) : input( "r" partCountSlot ) : clobber()
+        self.metadataLock.release()
+        return partCount
+
+    public function getControllerId( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Node ID of the current controller, or -1 if unknown.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.controllerId
+
+    public function getMetadataVersion( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Monotonically increasing version number.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.metadataVersion
+
+    protect function findTopicIndexUnsafe( self, String topicName ) -> I64:
+
+        """
+        Linear search for a topic by name. Caller must hold metadataLock.
+
+        Parameters:
+            topicName (String):
+                Topic name to find.
+
+        Returns:
+            I64:
+                Index of the topic, or -1 if not found.
+
+        Complexity:
+            Time: O(t * n) where t=topicCount, n=avg name length
+            Space: O(1)
+        """
+
+        I64 searchAddress = stringToPtr( topicName )
+        I64 searchLength = stringLen( topicName )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 nameSlot = self.topicNamesAddress + topicIndex * 8
+            I64 storedAddress = 0
+            asm volatile "movq ($1), $0" : output( "=r" storedAddress ) : input( "r" nameSlot ) : clobber()
+
+            Boolean matched = True
+            I64 charIndex = 0
+            while charIndex < searchLength:
+                I64 searchByte = readByteAt( searchAddress, charIndex )
+                I64 storedByte = readByteAt( storedAddress, charIndex )
+                if searchByte != storedByte:
+                    matched = False
+                    charIndex = searchLength
+                charIndex = charIndex + 1
+
+            if matched:
+                I64 terminatorByte = readByteAt( storedAddress, searchLength )
+                if terminatorByte == 0:
+                    return topicIndex
+
+            topicIndex = topicIndex + 1
+
+        return -1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all cluster metadata storage.
+
+        Complexity:
+            Time: O(t) where t is topicCount
+            Space: O(1)
+        """
+
+        if self.brokersAddress != 0:
+            dealloc( self.brokersAddress )
+            self.brokersAddress = 0
+        if self.topicNamesAddress != 0:
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                I64 nameSlot = self.topicNamesAddress + topicIndex * 8
+                I64 nameAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" nameAddress ) : input( "r" nameSlot ) : clobber()
+                if nameAddress != 0:
+                    dealloc( nameAddress )
+                I64 partArraySlot = self.topicPartitionsAddress + topicIndex * 8
+                I64 partAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" partAddress ) : input( "r" partArraySlot ) : clobber()
+                if partAddress != 0:
+                    dealloc( partAddress )
+                topicIndex = topicIndex + 1
+            dealloc( self.topicNamesAddress )
+            dealloc( self.topicPartitionCountsAddress )
+            dealloc( self.topicPartitionsAddress )
+            self.topicNamesAddress = 0
+            self.topicPartitionCountsAddress = 0
+            self.topicPartitionsAddress = 0
+
+export {
+    ClusterMetadata
+}

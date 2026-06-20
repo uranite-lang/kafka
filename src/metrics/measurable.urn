@@ -1,0 +1,56 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/measurable.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Interface for measurable quantities. A Measurable can produce a
+# numeric value (as fixed-point I64, scaled by 1000) given a MetricConfig
+# and current timestamp.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.measurable
+
+from metrics.metric-config import MetricConfig
+
+public interface Measurable:
+
+    """
+    A quantity that can be measured at a point in time. Returns a
+    fixed-point I64 value scaled by 1000 (e.g., 1500 = 1.5).
+    """
+
+    public function measure( self, MetricConfig config, I64 currentTimeMs ) -> I64:
+
+        """
+        Measure the current value.
+
+        Parameters:
+            config (MetricConfig):
+                The metric configuration.
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            I64:
+                The measured value (scaled by 1000).
+
+        Complexity:
+            Time: O(s) where s is number of samples
+            Space: O(1)
+        """
+
+export {
+    Measurable
+}

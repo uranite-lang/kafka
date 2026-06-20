@@ -1,0 +1,493 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/consumer/consumer.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# High-level Kafka consumer. Provides subscribe(), poll(), commit,
+# seek, pause/resume, and close. Coordinates with ConsumerCoordinator
+# for group management and Fetcher for record retrieval.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.consumer.consumer
+
+from uranite.os.sync.spinlock import Spinlock
+from uranite.datetime.datetime import currentTimeNanos
+from client import KafkaClient
+from consumer.subscription import {
+    SubscriptionState, TopicPartitionState,
+    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS,
+    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
+}
+from consumer.fetcher import Fetcher, FetchedRecords, ConsumerRecord
+from consumer.coordinator import ConsumerCoordinator
+
+public class KafkaConsumer:
+
+    """
+    High-level Kafka consumer with consumer group support, automatic
+    partition assignment, offset management, and fetch pipelining.
+    Thread-safe for concurrent poll() calls via Spinlock.
+    """
+
+    protect KafkaClient client
+    protect SubscriptionState subscription
+    protect Fetcher fetcher
+    protect ?ConsumerCoordinator coordinator
+    protect Spinlock consumerLock
+    protect Boolean closed
+    protect String clientId
+    protect String groupId
+    protect I64 maxPollRecords
+    protect I64 defaultResetStrategy
+
+    public function KafkaConsumer( self, String clientId, String bootstrapHost, I64 bootstrapPort, String groupId ) -> Void:
+
+        """
+        Construct a consumer and connect to bootstrap broker. If
+        groupId is non-empty, consumer group coordination is enabled.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapHost (String):
+                Bootstrap broker hostname.
+            bootstrapPort (I64):
+                Bootstrap broker port.
+            groupId (String):
+                Consumer group ID (empty for manual assignment).
+        """
+
+        self.clientId = clientId
+        self.groupId = groupId
+        self.maxPollRecords = 500
+        self.defaultResetStrategy = OFFSET_RESET_LATEST
+        self.closed = False
+        self.consumerLock = new Spinlock()
+
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrap( bootstrapHost, bootstrapPort )
+
+        self.subscription = new SubscriptionState( self.defaultResetStrategy )
+
+        self.fetcher = new Fetcher( self.client, self.subscription )
+
+        if stringLen( groupId ) > 0:
+            self.coordinator = new ConsumerCoordinator( self.client, self.subscription, groupId )
+        else:
+            self.coordinator = None
+
+    public function setMaxPollRecords( self, I64 maxPollRecords ) -> Void:
+
+        """
+        Set maximum records returned per poll().
+
+        Parameters:
+            maxPollRecords (I64):
+                Maximum records per poll.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.maxPollRecords = maxPollRecords
+
+    public function setAutoOffsetReset( self, I64 strategy ) -> Void:
+
+        """
+        Set the default offset reset strategy for new partitions.
+
+        Parameters:
+            strategy (I64):
+                OFFSET_RESET_EARLIEST or OFFSET_RESET_LATEST.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.defaultResetStrategy = strategy
+
+    public function setFetchMinBytes( self, I64 fetchMinBytes ) -> Void:
+
+        """
+        Parameters:
+            fetchMinBytes (I64):
+                Minimum bytes before broker responds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetcher.setFetchMinBytes( fetchMinBytes )
+
+    public function setFetchMaxBytes( self, I64 fetchMaxBytes ) -> Void:
+
+        """
+        Parameters:
+            fetchMaxBytes (I64):
+                Maximum response bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetcher.setFetchMaxBytes( fetchMaxBytes )
+
+    public function setFetchMaxWaitMs( self, I64 fetchMaxWaitMs ) -> Void:
+
+        """
+        Parameters:
+            fetchMaxWaitMs (I64):
+                Maximum wait time for min bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetcher.setFetchMaxWaitMs( fetchMaxWaitMs )
+
+    public function subscribe( self, String topicName ) -> Boolean:
+
+        """
+        Subscribe to a topic. Uses consumer group for partition
+        assignment. Cannot mix with manual assign().
+
+        Parameters:
+            topicName (String):
+                Topic to subscribe to.
+
+        Returns:
+            Boolean:
+                True if subscription was added.
+
+        Complexity:
+            Time: O(t) where t is subscribed topics
+            Space: O(1)
+        """
+
+        return self.subscription.subscribe( topicName )
+
+    public function assign( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Manually assign a specific partition. No consumer group
+        coordination. Cannot mix with subscribe().
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if assignment succeeded.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        return self.subscription.assignPartition( topicName, partitionIndex )
+
+    public function unsubscribe( self ) -> Void:
+
+        """
+        Unsubscribe from all topics and clear assignments.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.coordinator is not None:
+            self.coordinator.leaveGroup()
+        self.subscription.unsubscribe()
+
+    public function poll( self, I64 timeoutMs ) -> FetchedRecords:
+
+        """
+        Poll for new records. Handles coordinator duties (heartbeat,
+        rebalance, offset fetch) before fetching. Blocks up to
+        timeoutMs milliseconds.
+
+        Parameters:
+            timeoutMs (I64):
+                Maximum time to block in milliseconds.
+
+        Returns:
+            FetchedRecords:
+                Records fetched in this poll cycle.
+
+        Complexity:
+            Time: O(network + r) where r is fetched records
+            Space: O(r)
+        """
+
+        self.consumerLock.acquire()
+
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+
+        if self.coordinator is not None:
+            self.coordinator.ensureGroupStable()
+
+            if self.subscription.needsFetch():
+                self.coordinator.fetchCommittedOffsets()
+
+            self.coordinator.maybeHeartbeat( currentTimeMs )
+            self.coordinator.maybeAutoCommit( currentTimeMs )
+
+        I64 resetCount = self.subscription.partitionsNeedingReset()
+        if resetCount > 0:
+            self.fetcher.resetPartitionsNeedingReset()
+
+        FetchedRecords records = self.fetcher.fetchRecords()
+
+        self.consumerLock.release()
+        return records
+
+    public function commitSync( self ) -> Boolean:
+
+        """
+        Synchronously commit current positions for all partitions.
+
+        Returns:
+            Boolean:
+                True if commit succeeded.
+
+        Complexity:
+            Time: O(network + p) where p is assigned partitions
+            Space: O(p)
+        """
+
+        if self.coordinator is None:
+            return False
+        return self.coordinator.commitOffsetsSync()
+
+    public function seek( self, String topicName, I64 partitionIndex, I64 offset ) -> Boolean:
+
+        """
+        Seek a partition to a specific offset. Next poll() fetches
+        from this offset.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+            offset (I64):
+                Target offset.
+
+        Returns:
+            Boolean:
+                True if the partition was found and seeked.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return False
+        partState.seekTo( offset )
+        return True
+
+    public function seekToBeginning( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Request reset to earliest offset for a partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was found.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return False
+        partState.requestReset( OFFSET_RESET_EARLIEST )
+        return True
+
+    public function seekToEnd( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Request reset to latest offset for a partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was found.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return False
+        partState.requestReset( OFFSET_RESET_LATEST )
+        return True
+
+    public function position( self, String topicName, I64 partitionIndex ) -> I64:
+
+        """
+        Get the current position (next fetch offset) for a partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            I64:
+                Current position, or -1 if not assigned.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return -1
+        return partState.position
+
+    public function committed( self, String topicName, I64 partitionIndex ) -> I64:
+
+        """
+        Get the last committed offset for a partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            I64:
+                Committed offset, or -1 if not assigned or not committed.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return -1
+        return partState.committedOffset
+
+    public function pause( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Pause fetching for a partition. Records will not be returned
+        by poll() until resumed.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was found and paused.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return False
+        partState.paused = True
+        return True
+
+    public function resume( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Resume fetching for a paused partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was found and resumed.
+
+        Complexity:
+            Time: O(a) where a is assigned partitions
+            Space: O(1)
+        """
+
+        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partitionIndex )
+        if partState is None:
+            return False
+        partState.paused = False
+        return True
+
+    public function close( self ) -> Void:
+
+        """
+        Commit offsets, leave group, and close all connections.
+
+        Complexity:
+            Time: O(commit + leave + close)
+            Space: O(1)
+        """
+
+        if self.closed:
+            return
+        self.closed = True
+
+        if self.coordinator is not None:
+            self.coordinator.commitOffsetsSync()
+            self.coordinator.leaveGroup()
+
+        self.fetcher.destroy()
+        self.subscription.destroy()
+        self.client.close()
+
+extern function stringLen( String content ) -> I64;
+
+export {
+    KafkaConsumer
+}

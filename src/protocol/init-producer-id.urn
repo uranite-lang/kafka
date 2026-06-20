@@ -1,0 +1,141 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/init-producer-id.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka InitProducerId request/response (API key 22). Initializes a
+# producer ID for idempotent and transactional production. The broker
+# assigns a unique producer ID and epoch for exactly-once delivery.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.init_producer_id
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, writeNullableString,
+    writeCompactNullableString,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class InitProducerIdRequest:
+
+    """
+    Kafka InitProducerId request. For transactional producers, includes
+    the transactional ID. For idempotent-only producers, the transactional
+    ID is null.
+    """
+
+    public I64 apiVersion
+    public ?String transactionalId
+    public I64 transactionTimeoutMs
+    public I64 producerId
+    public I64 producerEpoch
+
+    public function InitProducerIdRequest( self, I64 apiVersion, ?String transactionalId, I64 transactionTimeoutMs ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            transactionalId (?String):
+                The transactional ID, or None for idempotent-only.
+            transactionTimeoutMs (I64):
+                Transaction timeout in milliseconds.
+        """
+
+        self.apiVersion = apiVersion
+        self.transactionalId = transactionalId
+        self.transactionTimeoutMs = transactionTimeoutMs
+        self.producerId = -1
+        self.producerEpoch = -1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the InitProducerId request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 2
+
+        if flexible:
+            writeCompactNullableString( buffer, self.transactionalId )
+        else:
+            writeNullableString( buffer, self.transactionalId )
+
+        buffer.putI32( self.transactionTimeoutMs )
+
+        if self.apiVersion >= 3:
+            buffer.putI64( self.producerId )
+            buffer.putI16( self.producerEpoch )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+public class InitProducerIdResponse:
+
+    """
+    Decoded InitProducerId response containing the assigned producer
+    ID and epoch.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+    public I64 producerId
+    public I64 producerEpoch
+
+    public function InitProducerIdResponse( self ) -> Void:
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+        self.producerId = -1
+        self.producerEpoch = -1
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode an InitProducerId response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        Boolean flexible = apiVersion >= 2
+
+        self.throttleTimeMs = buffer.getI32()
+        self.errorCode = buffer.getI16()
+        self.producerId = buffer.getI64()
+        self.producerEpoch = buffer.getI16()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    InitProducerIdRequest,
+    InitProducerIdResponse
+}

@@ -1,0 +1,205 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Re-exports all Kafka wire protocol modules.
+#
+
+package kafka.protocol
+
+from protocol.api import {
+    API_PRODUCE, API_FETCH, API_LIST_OFFSETS, API_METADATA,
+    API_OFFSET_COMMIT, API_OFFSET_FETCH, API_FIND_COORDINATOR,
+    API_JOIN_GROUP, API_HEARTBEAT, API_LEAVE_GROUP, API_SYNC_GROUP,
+    API_SASL_HANDSHAKE, API_API_VERSIONS, API_SASL_AUTHENTICATE,
+    API_CREATE_TOPICS, API_DELETE_TOPICS, API_INIT_PRODUCER_ID,
+    API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_DESCRIBE_CONFIGS,
+    API_ALTER_CONFIGS
+}
+
+from protocol.header import {
+    writeRequestHeader, readResponseHeader, requestHeaderSize
+}
+
+from protocol.types import {
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeCompactString, readCompactString,
+    writeBytes, readBytes,
+    writeBoolean, readBoolean,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+from protocol.api-versions import {
+    ApiVersionsRequest, ApiVersionEntry, ApiVersionsResponse
+}
+
+from protocol.metadata import {
+    MetadataRequest, BrokerInfo, PartitionInfo, TopicInfo, MetadataResponse
+}
+
+from protocol.produce import {
+    ProducePartitionData, ProduceTopicData, ProduceRequest,
+    ProducePartitionResponse, ProduceTopicResponse, ProduceResponse
+}
+
+from protocol.fetch import {
+    ISOLATION_READ_UNCOMMITTED, ISOLATION_READ_COMMITTED,
+    FetchPartitionData, FetchTopicData, FetchRequest,
+    FetchPartitionResponse, FetchTopicResponse, FetchResponse
+}
+
+from protocol.find-coordinator import {
+    COORDINATOR_TYPE_GROUP, COORDINATOR_TYPE_TRANSACTION,
+    FindCoordinatorRequest, FindCoordinatorResponse
+}
+
+from protocol.join-group import {
+    JoinGroupProtocol, JoinGroupRequest, JoinGroupMember, JoinGroupResponse
+}
+
+from protocol.sync-group import {
+    SyncGroupAssignment, SyncGroupRequest, SyncGroupResponse
+}
+
+from protocol.heartbeat import {
+    HeartbeatRequest, HeartbeatResponse
+}
+
+from protocol.leave-group import {
+    LeaveGroupRequest, LeaveGroupResponse
+}
+
+from protocol.offset-commit import {
+    OffsetCommitPartition, OffsetCommitTopic, OffsetCommitRequest,
+    OffsetCommitResponse
+}
+
+from protocol.offset-fetch import {
+    OffsetFetchTopic, OffsetFetchRequest,
+    OffsetFetchPartitionResponse, OffsetFetchResponse
+}
+
+from protocol.list-offsets import {
+    OFFSET_TIMESTAMP_LATEST, OFFSET_TIMESTAMP_EARLIEST,
+    ListOffsetsPartition, ListOffsetsTopic, ListOffsetsRequest,
+    ListOffsetsResponse
+}
+
+from protocol.sasl-handshake import {
+    SaslHandshakeRequest, SaslHandshakeResponse
+}
+
+from protocol.sasl-authenticate import {
+    SaslAuthenticateRequest, SaslAuthenticateResponse
+}
+
+from protocol.init-producer-id import {
+    InitProducerIdRequest, InitProducerIdResponse
+}
+
+from protocol.end-txn import {
+    EndTxnRequest, EndTxnResponse
+}
+
+from protocol.add-partitions-to-txn import {
+    AddPartitionsToTxnTopic, AddPartitionsToTxnRequest,
+    AddPartitionsToTxnResponse
+}
+
+from protocol.create-topics import {
+    NewTopic, CreateTopicsRequest, CreateTopicResult, CreateTopicsResponse
+}
+
+from protocol.delete-topics import {
+    DeleteTopicsRequest, DeleteTopicResult, DeleteTopicsResponse
+}
+
+from protocol.describe-configs import {
+    RESOURCE_TYPE_TOPIC, RESOURCE_TYPE_BROKER, RESOURCE_TYPE_BROKER_LOGGER,
+    ConfigResource, DescribeConfigsRequest,
+    ConfigEntry, ConfigResourceResult, DescribeConfigsResponse
+}
+
+from protocol.alter-configs import {
+    AlterConfigEntry, AlterConfigResource, AlterConfigsRequest,
+    AlterConfigResult, AlterConfigsResponse
+}
+
+from protocol.add-offsets-to-txn import {
+    AddOffsetsToTxnRequest, AddOffsetsToTxnResponse
+}
+
+from protocol.txn-offset-commit import {
+    TxnOffsetCommitPartition, TxnOffsetCommitTopic, TxnOffsetCommitRequest,
+    TxnOffsetCommitPartitionResponse, TxnOffsetCommitResponse
+}
+
+from protocol.leader-epoch-offset import {
+    EpochPartition, EpochTopic, OffsetForLeaderEpochRequest,
+    EpochEndOffset, OffsetForLeaderEpochResponse
+}
+
+export {
+    API_PRODUCE, API_FETCH, API_LIST_OFFSETS, API_METADATA,
+    API_OFFSET_COMMIT, API_OFFSET_FETCH, API_FIND_COORDINATOR,
+    API_JOIN_GROUP, API_HEARTBEAT, API_LEAVE_GROUP, API_SYNC_GROUP,
+    API_SASL_HANDSHAKE, API_API_VERSIONS, API_SASL_AUTHENTICATE,
+    API_CREATE_TOPICS, API_DELETE_TOPICS, API_INIT_PRODUCER_ID,
+    API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_DESCRIBE_CONFIGS,
+    API_ALTER_CONFIGS,
+    writeRequestHeader, readResponseHeader, requestHeaderSize,
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeCompactString, readCompactString,
+    writeBytes, readBytes,
+    writeBoolean, readBoolean,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields,
+    ApiVersionsRequest, ApiVersionEntry, ApiVersionsResponse,
+    MetadataRequest, BrokerInfo, PartitionInfo, TopicInfo, MetadataResponse,
+    ProducePartitionData, ProduceTopicData, ProduceRequest,
+    ProducePartitionResponse, ProduceTopicResponse, ProduceResponse,
+    ISOLATION_READ_UNCOMMITTED, ISOLATION_READ_COMMITTED,
+    FetchPartitionData, FetchTopicData, FetchRequest,
+    FetchPartitionResponse, FetchTopicResponse, FetchResponse,
+    COORDINATOR_TYPE_GROUP, COORDINATOR_TYPE_TRANSACTION,
+    FindCoordinatorRequest, FindCoordinatorResponse,
+    JoinGroupProtocol, JoinGroupRequest, JoinGroupMember, JoinGroupResponse,
+    SyncGroupAssignment, SyncGroupRequest, SyncGroupResponse,
+    HeartbeatRequest, HeartbeatResponse,
+    LeaveGroupRequest, LeaveGroupResponse,
+    OffsetCommitPartition, OffsetCommitTopic, OffsetCommitRequest,
+    OffsetCommitResponse,
+    OffsetFetchTopic, OffsetFetchRequest,
+    OffsetFetchPartitionResponse, OffsetFetchResponse,
+    OFFSET_TIMESTAMP_LATEST, OFFSET_TIMESTAMP_EARLIEST,
+    ListOffsetsPartition, ListOffsetsTopic, ListOffsetsRequest,
+    ListOffsetsResponse,
+    SaslHandshakeRequest, SaslHandshakeResponse,
+    SaslAuthenticateRequest, SaslAuthenticateResponse,
+    InitProducerIdRequest, InitProducerIdResponse,
+    EndTxnRequest, EndTxnResponse,
+    AddPartitionsToTxnTopic, AddPartitionsToTxnRequest,
+    AddPartitionsToTxnResponse,
+    NewTopic, CreateTopicsRequest, CreateTopicResult, CreateTopicsResponse,
+    DeleteTopicsRequest, DeleteTopicResult, DeleteTopicsResponse,
+    RESOURCE_TYPE_TOPIC, RESOURCE_TYPE_BROKER, RESOURCE_TYPE_BROKER_LOGGER,
+    ConfigResource, DescribeConfigsRequest,
+    ConfigEntry, ConfigResourceResult, DescribeConfigsResponse,
+    AlterConfigEntry, AlterConfigResource, AlterConfigsRequest,
+    AlterConfigResult, AlterConfigsResponse,
+    AddOffsetsToTxnRequest, AddOffsetsToTxnResponse,
+    TxnOffsetCommitPartition, TxnOffsetCommitTopic, TxnOffsetCommitRequest,
+    TxnOffsetCommitPartitionResponse, TxnOffsetCommitResponse,
+    EpochPartition, EpochTopic, OffsetForLeaderEpochRequest,
+    EpochEndOffset, OffsetForLeaderEpochResponse
+}

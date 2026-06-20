@@ -1,0 +1,277 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/legacy-batch.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Legacy Kafka record batch format for magic 0 and magic 1. A legacy
+# batch is a sequence of offset-message pairs where each message is a
+# LegacyRecord. When compression is enabled, the outer "wrapper" message
+# contains compressed inner messages as its value.
+#
+# On-wire layout per message set entry:
+#   offset: int64       — absolute offset
+#   messageSize: int32  — byte count of the following message
+#   message: Message    — the LegacyRecord bytes
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.legacybatch
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.encoding.binary import copyBytes
+from record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
+
+const I64 LOG_OVERHEAD = 12
+
+public class LegacyRecordBatch:
+
+    """
+    A batch of legacy Kafka records (magic 0 or 1). Each record in
+    the batch has an associated absolute offset. For compressed batches,
+    the wrapper message contains the compressed inner messages as its
+    value payload.
+    """
+
+    public I64 magic
+    public I64 recordCount
+    public I64 recordCapacity
+    public I64 recordsAddress
+    public I64 offsetsAddress
+
+    public function LegacyRecordBatch( self, I64 magic ) -> Void:
+
+        """
+        Parameters:
+            magic (I64):
+                Format version for records in this batch (0 or 1).
+        """
+
+        self.magic = magic
+        self.recordCount = 0
+        self.recordCapacity = 16
+        self.recordsAddress = alloc( self.recordCapacity * 8 )
+        self.offsetsAddress = alloc( self.recordCapacity * 8 )
+
+    public function addRecord( self, I64 offset, LegacyRecord record ) -> Void:
+
+        """
+        Add a record with its absolute offset to this batch.
+
+        Parameters:
+            offset (I64):
+                Absolute offset of the record in the partition log.
+            record (LegacyRecord):
+                The record to add.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.recordCount >= self.recordCapacity:
+            I64 newCapacity = self.recordCapacity * 2
+            I64 newRecordsAddress = alloc( newCapacity * 8 )
+            I64 newOffsetsAddress = alloc( newCapacity * 8 )
+            copyBytes( self.recordsAddress, 0, newRecordsAddress, 0, self.recordCount * 8 )
+            copyBytes( self.offsetsAddress, 0, newOffsetsAddress, 0, self.recordCount * 8 )
+            dealloc( self.recordsAddress )
+            dealloc( self.offsetsAddress )
+            self.recordsAddress = newRecordsAddress
+            self.offsetsAddress = newOffsetsAddress
+            self.recordCapacity = newCapacity
+
+        I64 recordPtr = addressof record
+        I64 recordSlot = self.recordsAddress + self.recordCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" recordSlot, "r" recordPtr ) : clobber( "memory" )
+
+        I64 offsetSlot = self.offsetsAddress + self.recordCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" offsetSlot, "r" offset ) : clobber( "memory" )
+
+        self.recordCount = self.recordCount + 1
+
+    public function getRecord( self, I64 recordIndex ) -> LegacyRecord:
+
+        """
+        Retrieve a record by index.
+
+        Parameters:
+            recordIndex (I64):
+                Zero-based index into the batch.
+
+        Returns:
+            LegacyRecord:
+                The record at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 recordSlot = self.recordsAddress + recordIndex * 8
+        I64 recordPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+        ?LegacyRecord record = None
+        asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+        return record
+
+    public function getOffset( self, I64 recordIndex ) -> I64:
+
+        """
+        Retrieve the absolute offset for a record by index.
+
+        Parameters:
+            recordIndex (I64):
+                Zero-based index into the batch.
+
+        Returns:
+            I64:
+                The absolute offset.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 offsetSlot = self.offsetsAddress + recordIndex * 8
+        I64 offsetValue = 0
+        asm volatile "movq ($1), $0" : output( "=r" offsetValue ) : input( "r" offsetSlot ) : clobber()
+        return offsetValue
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode all records into legacy message set format. Each record
+        is preceded by its offset (int64) and message size (int32).
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer for the encoded batch.
+
+        Complexity:
+            Time: O(n) where n is total record bytes
+            Space: O(1)
+        """
+
+        I64 recordIndex = 0
+        while recordIndex < self.recordCount:
+            I64 offsetSlot = self.offsetsAddress + recordIndex * 8
+            I64 offsetValue = 0
+            asm volatile "movq ($1), $0" : output( "=r" offsetValue ) : input( "r" offsetSlot ) : clobber()
+            buffer.putI64( offsetValue )
+
+            I64 recordSlot = self.recordsAddress + recordIndex * 8
+            I64 recordPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+            ?LegacyRecord record = None
+            asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+
+            I64 messageSize = record.sizeInBytes()
+            buffer.putI32( messageSize )
+
+            record.encode( buffer )
+            recordIndex = recordIndex + 1
+
+    public function decode( self, BinaryBuffer buffer, I64 totalLength ) -> Void:
+
+        """
+        Decode a legacy message set from the buffer. Reads offset-message
+        pairs until the specified total length is consumed.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded message set.
+            totalLength (I64):
+                Total bytes to consume from the buffer.
+
+        Complexity:
+            Time: O(n) where n is totalLength
+            Space: O(r) where r is number of records decoded
+        """
+
+        I64 startPosition = buffer.readPos()
+        I64 endPosition = startPosition + totalLength
+
+        while buffer.readPos() + LOG_OVERHEAD < endPosition:
+            I64 recordOffset = buffer.getI64()
+            I64 messageSize = buffer.getI32()
+
+            if buffer.readPos() + messageSize > endPosition:
+                buffer.setReadPosition( endPosition )
+                return
+
+            LegacyRecord record = new LegacyRecord( self.magic )
+            record.offset = recordOffset
+            Boolean crcValid = record.decode( buffer )
+
+            self.addRecord( recordOffset, record )
+
+    public function sizeInBytes( self ) -> I64:
+
+        """
+        Calculate the total encoded size of this batch including all
+        per-record offset and size overheads.
+
+        Returns:
+            I64:
+                Total encoded size in bytes.
+
+        Complexity:
+            Time: O(r) where r is recordCount
+            Space: O(1)
+        """
+
+        I64 totalSize = 0
+        I64 recordIndex = 0
+        while recordIndex < self.recordCount:
+            I64 recordSlot = self.recordsAddress + recordIndex * 8
+            I64 recordPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+            ?LegacyRecord record = None
+            asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+            totalSize = totalSize + LOG_OVERHEAD + record.sizeInBytes()
+            recordIndex = recordIndex + 1
+        return totalSize
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all records and offset/record arrays.
+
+        Complexity:
+            Time: O(r) where r is recordCount
+            Space: O(1)
+        """
+
+        if self.recordsAddress != 0:
+            I64 recordIndex = 0
+            while recordIndex < self.recordCount:
+                I64 recordSlot = self.recordsAddress + recordIndex * 8
+                I64 recordPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+                ?LegacyRecord record = None
+                asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+                record.destroy()
+                recordIndex = recordIndex + 1
+            dealloc( self.recordsAddress )
+            self.recordsAddress = 0
+        if self.offsetsAddress != 0:
+            dealloc( self.offsetsAddress )
+            self.offsetsAddress = 0
+
+export {
+    LOG_OVERHEAD,
+    LegacyRecordBatch
+}

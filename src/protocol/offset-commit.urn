@@ -1,0 +1,374 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/offset-commit.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka OffsetCommit request/response (API key 8). Commits consumer
+# offsets for specific topic partitions to the group coordinator.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.offset_commit
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from protocol.types import {
+    writeString, readString,
+    writeNullableString,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactNullableString,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class OffsetCommitPartition:
+
+    """
+    Per-partition offset commit data: the offset to commit, leader
+    epoch, and optional metadata string.
+    """
+
+    public I64 partitionIndex
+    public I64 committedOffset
+    public I64 committedLeaderEpoch
+    public ?String metadata
+
+    public function OffsetCommitPartition( self, I64 partitionIndex, I64 committedOffset, ?String metadata ) -> Void:
+
+        """
+        Parameters:
+            partitionIndex (I64):
+                The partition to commit the offset for.
+            committedOffset (I64):
+                The offset to commit.
+            metadata (?String):
+                Optional metadata string associated with this commit.
+        """
+
+        self.partitionIndex = partitionIndex
+        self.committedOffset = committedOffset
+        self.committedLeaderEpoch = -1
+        self.metadata = metadata
+
+public class OffsetCommitTopic:
+
+    """
+    Per-topic grouping of partition offset commits.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function OffsetCommitTopic( self, String topicName ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                The topic to commit offsets for.
+        """
+
+        self.topicName = topicName
+        self.partitionCount = 0
+        self.partitionsAddress = alloc( 64 )
+
+    public function addPartition( self, OffsetCommitPartition partition ) -> Void:
+
+        """
+        Add a partition commit entry.
+
+        Parameters:
+            partition (OffsetCommitPartition):
+                The partition data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 partPtr = addressof partition
+        I64 slotAddress = self.partitionsAddress + self.partitionCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" partPtr ) : clobber( "memory" )
+        self.partitionCount = self.partitionCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate partition storage. """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class OffsetCommitRequest:
+
+    """
+    Kafka OffsetCommit request. Commits consumer offsets for multiple
+    topics and partitions to the group coordinator.
+    """
+
+    public I64 apiVersion
+    public String groupId
+    public I64 generationId
+    public String memberId
+    public ?String groupInstanceId
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function OffsetCommitRequest( self, I64 apiVersion, String groupId, I64 generationId, String memberId ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            groupId (String):
+                The consumer group ID.
+            generationId (I64):
+                The current group generation.
+            memberId (String):
+                This member's ID.
+        """
+
+        self.apiVersion = apiVersion
+        self.groupId = groupId
+        self.generationId = generationId
+        self.memberId = memberId
+        self.groupInstanceId = None
+        self.topicCount = 0
+        self.topicsAddress = alloc( 64 )
+
+    public function addTopic( self, OffsetCommitTopic topic ) -> Void:
+
+        """
+        Add a topic's offset commits.
+
+        Parameters:
+            topic (OffsetCommitTopic):
+                The topic data to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 topicPtr = addressof topic
+        I64 slotAddress = self.topicsAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" topicPtr ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the OffsetCommit request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t*p) where t=topics, p=partitions
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 8
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.groupId )
+
+        if self.apiVersion >= 1:
+            buffer.putI32( self.generationId )
+            if flexible:
+                writeCompactString( buffer, self.memberId )
+            else:
+                writeString( buffer, self.memberId )
+
+        if self.apiVersion >= 7:
+            if flexible:
+                if self.groupInstanceId is None:
+                    buffer.putUnsignedVarI32( 0 )
+                else:
+                    writeCompactString( buffer, self.groupInstanceId )
+            else:
+                if self.groupInstanceId is None:
+                    buffer.putI16( -1 )
+                else:
+                    writeString( buffer, self.groupInstanceId )
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+            ?OffsetCommitTopic topicData = None
+            asm volatile "movq $1, $0" : output( "=r" topicData ) : input( "r" topicPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, topicData.topicName )
+                writeCompactArrayLength( buffer, topicData.partitionCount )
+            else:
+                writeString( buffer, topicData.topicName )
+                writeArrayLength( buffer, topicData.partitionCount )
+
+            I64 partIndex = 0
+            while partIndex < topicData.partitionCount:
+                I64 partSlot = topicData.partitionsAddress + partIndex * 8
+                I64 partPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
+                ?OffsetCommitPartition partData = None
+                asm volatile "movq $1, $0" : output( "=r" partData ) : input( "r" partPtr ) : clobber()
+
+                buffer.putI32( partData.partitionIndex )
+                buffer.putI64( partData.committedOffset )
+
+                if self.apiVersion >= 6:
+                    buffer.putI32( partData.committedLeaderEpoch )
+
+                if flexible:
+                    writeCompactNullableString( buffer, partData.metadata )
+                else:
+                    writeNullableString( buffer, partData.metadata )
+
+                if flexible:
+                    writeTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate topic storage. """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+public class OffsetCommitPartitionResponse:
+
+    """
+    Per-partition response from an OffsetCommit request.
+    """
+
+    public I64 partitionIndex
+    public I64 errorCode
+
+    public function OffsetCommitPartitionResponse( self ) -> Void:
+        self.partitionIndex = 0
+        self.errorCode = 0
+
+public class OffsetCommitResponse:
+
+    """
+    Decoded OffsetCommit response with per-topic-partition error codes.
+    """
+
+    public I64 throttleTimeMs
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function OffsetCommitResponse( self ) -> Void:
+        self.throttleTimeMs = 0
+        self.topicCount = 0
+        self.topicsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode an OffsetCommit response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(t*p) where t=topics, p=partitions
+            Space: O(t*p)
+        """
+
+        Boolean flexible = apiVersion >= 8
+
+        if apiVersion >= 3:
+            self.throttleTimeMs = buffer.getI32()
+
+        I64 topicArrayLength = 0
+        if flexible:
+            topicArrayLength = readCompactArrayLength( buffer )
+        else:
+            topicArrayLength = readArrayLength( buffer )
+        if topicArrayLength < 0:
+            topicArrayLength = 0
+        self.topicCount = topicArrayLength
+
+        if topicArrayLength > 0:
+            self.topicsAddress = alloc( topicArrayLength * 32 )
+
+        I64 topicIndex = 0
+        while topicIndex < topicArrayLength:
+            String topicName = ""
+            if flexible:
+                topicName = readCompactString( buffer )
+            else:
+                topicName = readString( buffer )
+
+            I64 partArrayLength = 0
+            if flexible:
+                partArrayLength = readCompactArrayLength( buffer )
+            else:
+                partArrayLength = readArrayLength( buffer )
+            if partArrayLength < 0:
+                partArrayLength = 0
+
+            I64 partIndex = 0
+            while partIndex < partArrayLength:
+                I64 partitionIndex = buffer.getI32()
+                I64 errorCode = buffer.getI16()
+                if flexible:
+                    skipTaggedFields( buffer )
+                partIndex = partIndex + 1
+
+            if flexible:
+                skipTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate response storage. """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+export {
+    OffsetCommitPartition,
+    OffsetCommitTopic,
+    OffsetCommitRequest,
+    OffsetCommitPartitionResponse,
+    OffsetCommitResponse
+}

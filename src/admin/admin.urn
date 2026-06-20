@@ -1,0 +1,350 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/admin/admin.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka admin client for cluster management operations: create/delete
+# topics, describe topics, describe cluster, describe/alter configs.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.admin.admin
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen
+from client import KafkaClient
+from connection import BrokerConnection
+from cluster import ClusterMetadata
+from admin.types import NewTopic, TopicDescription, ConfigEntry, ClusterDescription
+from protocol.api import API_CREATE_TOPICS, API_DELETE_TOPICS, API_METADATA, API_DESCRIBE_CONFIGS, API_ALTER_CONFIGS
+from protocol.header import readResponseHeader
+from protocol.create-topics import CreateTopicsRequest, CreateTopicsResponse
+from protocol.delete-topics import DeleteTopicsRequest, DeleteTopicsResponse
+from protocol.metadata import MetadataRequest, MetadataResponse
+from protocol.describe-configs import ConfigResource, DescribeConfigsRequest, DescribeConfigsResponse, RESOURCE_TYPE_TOPIC, RESOURCE_TYPE_BROKER
+from protocol.alter-configs import AlterConfigResource, AlterConfigsRequest, AlterConfigsResponse
+
+const I64 MAX_ADMIN_TOPICS = 128
+const I64 DEFAULT_ADMIN_TIMEOUT_MS = 30000
+
+public class KafkaAdminClient:
+
+    """
+    Administrative client for managing Kafka cluster resources.
+    Provides topic CRUD, config management, and cluster inspection.
+    """
+
+    protect KafkaClient client
+    protect I64 requestTimeoutMs
+    protect Boolean closed
+
+    public function KafkaAdminClient( self, String clientId, String bootstrapHost, I64 bootstrapPort ) -> Void:
+
+        """
+        Construct an admin client and connect to bootstrap broker.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapHost (String):
+                Bootstrap broker hostname.
+            bootstrapPort (I64):
+                Bootstrap broker port.
+        """
+
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrap( bootstrapHost, bootstrapPort )
+        self.requestTimeoutMs = DEFAULT_ADMIN_TIMEOUT_MS
+        self.closed = False
+
+    public function setRequestTimeoutMs( self, I64 requestTimeoutMs ) -> Void:
+
+        """
+        Parameters:
+            requestTimeoutMs (I64):
+                Request timeout in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.requestTimeoutMs = requestTimeoutMs
+
+    public function createTopic( self, NewTopic newTopic ) -> I64:
+
+        """
+        Create a single topic.
+
+        Parameters:
+            newTopic (NewTopic):
+                Topic creation specification.
+
+        Returns:
+            I64:
+                Error code (0 for success).
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = self.client.leastLoadedConnection()
+        if connection is None:
+            return -1
+
+        BinaryBuffer requestBody = new BinaryBuffer( 1024 )
+        CreateTopicsRequest createRequest = new CreateTopicsRequest( 0, self.requestTimeoutMs )
+        createRequest.addTopic( newTopic )
+        createRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_CREATE_TOPICS, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return -1
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return -1
+
+        readResponseHeader( responseBuffer, 0 )
+        CreateTopicsResponse createResponse = new CreateTopicsResponse( 0 )
+        createResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if createResponse.resultCount > 0:
+            return createResponse.getTopicResult( 0 ).errorCode
+        return -1
+
+    public function deleteTopic( self, String topicName ) -> I64:
+
+        """
+        Delete a single topic.
+
+        Parameters:
+            topicName (String):
+                Topic to delete.
+
+        Returns:
+            I64:
+                Error code (0 for success).
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = self.client.leastLoadedConnection()
+        if connection is None:
+            return -1
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        DeleteTopicsRequest deleteRequest = new DeleteTopicsRequest( 0, self.requestTimeoutMs )
+        deleteRequest.addTopic( topicName )
+        deleteRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_DELETE_TOPICS, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return -1
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return -1
+
+        readResponseHeader( responseBuffer, 0 )
+        DeleteTopicsResponse deleteResponse = new DeleteTopicsResponse( 0 )
+        deleteResponse.decode( responseBuffer )
+        responseBuffer.destroy()
+
+        if deleteResponse.resultCount > 0:
+            return deleteResponse.getTopicResult( 0 ).errorCode
+        return -1
+
+    public function describeCluster( self ) -> ClusterDescription:
+
+        """
+        Describe the Kafka cluster via Metadata request.
+
+        Returns:
+            ClusterDescription:
+                Cluster information.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection metaConn = self.client.leastLoadedConnection()
+        if metaConn is not None:
+            self.client.refreshMetadata( metaConn )
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+
+        return new ClusterDescription( clusterMetadata.clusterId, clusterMetadata.controllerId, clusterMetadata.brokerCount )
+
+    public function describeTopics( self, String topicName ) -> TopicDescription:
+
+        """
+        Describe a single topic.
+
+        Parameters:
+            topicName (String):
+                Topic to describe.
+
+        Returns:
+            TopicDescription:
+                Topic information.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection metaConn = self.client.leastLoadedConnection()
+        if metaConn is not None:
+            self.client.refreshMetadata( metaConn )
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+
+        I64 partitionCount = clusterMetadata.partitionCountForTopic( topicName )
+        Boolean isInternal = False
+        I64 errorCode = 0
+
+        if partitionCount <= 0:
+            errorCode = 3
+            partitionCount = 0
+
+        return new TopicDescription( topicName, partitionCount, 0, isInternal, errorCode )
+
+    public function describeTopicConfigs( self, String topicName ) -> I64:
+
+        """
+        Describe configuration for a topic. Returns the error code
+        from the DescribeConfigs response.
+
+        Parameters:
+            topicName (String):
+                Topic to describe configs for.
+
+        Returns:
+            I64:
+                Error code (0 for success).
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = self.client.leastLoadedConnection()
+        if connection is None:
+            return -1
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        DescribeConfigsRequest descRequest = new DescribeConfigsRequest( 0 )
+        ConfigResource resource = new ConfigResource( RESOURCE_TYPE_TOPIC, topicName )
+        descRequest.addResource( resource )
+        descRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_DESCRIBE_CONFIGS, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return -1
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return -1
+
+        readResponseHeader( responseBuffer, 0 )
+        DescribeConfigsResponse descResponse = new DescribeConfigsResponse( 0 )
+        descResponse.decode( responseBuffer )
+        responseBuffer.destroy()
+
+        if descResponse.resultCount > 0:
+            return descResponse.getResource( 0 ).errorCode
+        return -1
+
+    public function alterTopicConfig( self, String topicName, String configKey, String configValue ) -> I64:
+
+        """
+        Alter a single configuration entry for a topic.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            configKey (String):
+                Configuration key.
+            configValue (String):
+                New configuration value.
+
+        Returns:
+            I64:
+                Error code (0 for success).
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = self.client.leastLoadedConnection()
+        if connection is None:
+            return -1
+
+        BinaryBuffer requestBody = new BinaryBuffer( 512 )
+        AlterConfigsRequest alterRequest = new AlterConfigsRequest( 0, False )
+
+        AlterConfigResource alterResource = new AlterConfigResource( RESOURCE_TYPE_TOPIC, topicName )
+        alterResource.addEntry( configKey, configValue )
+        alterRequest.addResource( alterResource )
+        alterRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_ALTER_CONFIGS, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return -1
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return -1
+
+        readResponseHeader( responseBuffer, 0 )
+        AlterConfigsResponse alterResponse = new AlterConfigsResponse( 0 )
+        alterResponse.decode( responseBuffer )
+        responseBuffer.destroy()
+
+        if alterResponse.resultCount > 0:
+            return alterResponse.getResource( 0 ).errorCode
+        return -1
+
+    public function close( self ) -> Void:
+
+        """
+        Close all connections.
+
+        Complexity:
+            Time: O(close)
+            Space: O(1)
+        """
+
+        if self.closed:
+            return
+        self.closed = True
+        self.client.close()
+
+export {
+    KafkaAdminClient
+}

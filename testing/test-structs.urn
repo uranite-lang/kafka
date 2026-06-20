@@ -1,0 +1,51 @@
+package testing
+
+from structs import {
+    TopicPartition, BrokerMetadata, PartitionMetadata,
+    OffsetAndMetadata, OffsetAndTimestamp
+}
+from uranite.testing.assertions import {
+    assertEqualI64, assertEqualStr, assertTrue
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Structs Tests ===" )
+
+    TopicPartition topicPartition = new TopicPartition( "test-topic", 3 )
+    assertEqualStr( "test-topic", topicPartition.topic, "TopicPartition topic" )
+    assertEqualI64( 3, topicPartition.partition, "TopicPartition partition" )
+    putsln( "TopicPartition OK" )
+
+    BrokerMetadata broker = new BrokerMetadata( 1, "localhost", 9092, None )
+    assertEqualI64( 1, broker.nodeId, "BrokerMetadata nodeId" )
+    assertEqualStr( "localhost", broker.host, "BrokerMetadata host" )
+    assertEqualI64( 9092, broker.port, "BrokerMetadata port" )
+    putsln( "BrokerMetadata OK" )
+
+    BrokerMetadata brokerWithRack = new BrokerMetadata( 2, "broker2", 9093, "us-east-1a" )
+    assertEqualI64( 2, brokerWithRack.nodeId, "BrokerMetadata with rack nodeId" )
+    assertEqualStr( "broker2", brokerWithRack.host, "BrokerMetadata with rack host" )
+    assertEqualI64( 9093, brokerWithRack.port, "BrokerMetadata with rack port" )
+    putsln( "BrokerMetadata with rack OK" )
+
+    PartitionMetadata partitionMeta = new PartitionMetadata( 0, 1 )
+    assertEqualI64( 0, partitionMeta.partitionIndex, "PartitionMetadata partitionIndex" )
+    assertEqualI64( 1, partitionMeta.leaderId, "PartitionMetadata leaderId" )
+    putsln( "PartitionMetadata OK" )
+
+    OffsetAndMetadata offsetMeta = new OffsetAndMetadata( 42, None )
+    assertEqualI64( 42, offsetMeta.offset, "OffsetAndMetadata offset" )
+    putsln( "OffsetAndMetadata OK" )
+
+    OffsetAndMetadata offsetMetaWithStr = new OffsetAndMetadata( 100, "consumer-group-1" )
+    assertEqualI64( 100, offsetMetaWithStr.offset, "OffsetAndMetadata with metadata offset" )
+    putsln( "OffsetAndMetadata with metadata OK" )
+
+    OffsetAndTimestamp offsetTimestamp = new OffsetAndTimestamp( 500, 1718841600000 )
+    assertEqualI64( 500, offsetTimestamp.offset, "OffsetAndTimestamp offset" )
+    assertEqualI64( 1718841600000, offsetTimestamp.timestamp, "OffsetAndTimestamp timestamp" )
+    putsln( "OffsetAndTimestamp OK" )
+
+    putsln( "=== All Kafka Structs Tests Passed ===" )
+    return 0

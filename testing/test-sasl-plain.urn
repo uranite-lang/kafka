@@ -1,0 +1,40 @@
+package testing
+
+from sasl.plain import PlainMechanism
+from uranite.encoding.binary import readI8
+from uranite.testing.assertions import {
+    assertEqualI64, assertTrue, assertEqualStr
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka SASL Plain Tests ===" )
+
+    PlainMechanism mechanism = new PlainMechanism( "testuser", "testpass" )
+    assertEqualStr( "PLAIN", mechanism.mechanismName(), "mechanism name PLAIN" )
+    putsln( "mechanismName OK" )
+
+    I64 authAddress = mechanism.authBytes()
+    I64 authLength = mechanism.authBytesLength()
+    assertTrue( authAddress > 0, "auth bytes address non-zero" )
+    assertTrue( authLength > 0, "auth bytes length positive" )
+    putsln( "authBytes OK" )
+
+    # PLAIN format: \0username\0password
+    # First byte = 0x00 (null separator for authzid)
+    assertEqualI64( 0, readI8( authAddress, 0 ), "first byte null" )
+    # Then "testuser" starts at byte 1
+    assertEqualI64( 0x74, readI8( authAddress, 1 ), "username byte 0 = t" )
+    assertEqualI64( 0x65, readI8( authAddress, 2 ), "username byte 1 = e" )
+    putsln( "PLAIN encoding OK" )
+
+    # Expected length: 1 + len("testuser") + 1 + len("testpass") = 1 + 8 + 1 + 8 = 18
+    assertEqualI64( 18, authLength, "auth length = 18" )
+    putsln( "auth length OK" )
+
+    Boolean receiveResult = mechanism.receive( 0, 0 )
+    assertTrue( mechanism.isComplete(), "complete after receive" )
+    putsln( "receive/isComplete OK" )
+
+    putsln( "=== All Kafka SASL Plain Tests Passed ===" )
+    return 0

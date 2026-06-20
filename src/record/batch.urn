@@ -1,0 +1,517 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/batch.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka RecordBatch (magic 2, KIP-98) encoding and decoding. A batch
+# is the fundamental unit of I/O between producers, brokers, and consumers.
+#
+# RecordBatch binary layout (fixed header then variable records):
+#   baseOffset: int64           — first offset in this batch
+#   batchLength: int32          — byte count after this field
+#   partitionLeaderEpoch: int32 — leader epoch at write time
+#   magic: int8                 — format version (2)
+#   crc: uint32                 — CRC-32C of everything after this field
+#   attributes: int16           — compression, timestamp type, transactional, control
+#   lastOffsetDelta: int32      — max(offsetDelta) in batch
+#   firstTimestamp: int64       — timestamp of first record
+#   maxTimestamp: int64         — max timestamp in batch
+#   producerId: int64           — idempotent producer ID
+#   producerEpoch: int16        — producer epoch
+#   baseSequence: int32         — first sequence number
+#   recordCount: int32          — number of records
+#   records: [Record]           — variable-length encoded records
+#
+# Attribute bits:
+#   0-2: compression (0=none, 1=gzip, 2=snappy, 3=lz4, 4=zstd)
+#   3:   timestamp type (0=create, 1=log append)
+#   4:   is transactional
+#   5:   is control batch
+#   6:   has delete horizon
+#   7-15: unused
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.batch
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.encoding.crc32c import crc32c
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.encoding.binary import copyBytes
+from record.record import KafkaRecord, KafkaRecordHeader, varintSize
+
+const I64 RECORD_BATCH_OVERHEAD = 61
+const I64 MAGIC_VALUE = 2
+
+const I64 COMPRESSION_NONE = 0
+const I64 COMPRESSION_GZIP = 1
+const I64 COMPRESSION_SNAPPY = 2
+const I64 COMPRESSION_LZ4 = 3
+const I64 COMPRESSION_ZSTD = 4
+
+const I64 TIMESTAMP_TYPE_CREATE = 0
+const I64 TIMESTAMP_TYPE_LOG_APPEND = 1
+
+public class RecordBatch:
+
+    """
+    A Kafka RecordBatch (magic 2). Contains a fixed-size header followed
+    by a variable number of records. The CRC covers the header fields
+    from attributes through the record data.
+    """
+
+    public I64 baseOffset
+    public I64 batchLength
+    public I64 partitionLeaderEpoch
+    public I64 magic
+    public I64 crcValue
+    public I64 attributes
+    public I64 lastOffsetDelta
+    public I64 firstTimestamp
+    public I64 maxTimestamp
+    public I64 producerId
+    public I64 producerEpoch
+    public I64 baseSequence
+    public I64 recordCount
+    public I64 recordsAddress
+
+    public function RecordBatch( self ) -> Void:
+
+        """
+        Construct an empty batch with default values.
+        """
+
+        self.baseOffset = 0
+        self.batchLength = 0
+        self.partitionLeaderEpoch = 0
+        self.magic = MAGIC_VALUE
+        self.crcValue = 0
+        self.attributes = 0
+        self.lastOffsetDelta = 0
+        self.firstTimestamp = 0
+        self.maxTimestamp = 0
+        self.producerId = -1
+        self.producerEpoch = -1
+        self.baseSequence = -1
+        self.recordCount = 0
+        self.recordsAddress = 0
+
+    public function compressionType( self ) -> I64:
+
+        """
+        Extract compression codec from attributes bits 0-2.
+
+        Returns:
+            I64:
+                Compression type (0=none, 1=gzip, 2=snappy, 3=lz4, 4=zstd).
+        """
+
+        return self.attributes & 7
+
+    public function timestampType( self ) -> I64:
+
+        """
+        Extract timestamp type from attribute bit 3.
+
+        Returns:
+            I64:
+                0 for create time, 1 for log append time.
+        """
+
+        return ( self.attributes >> 3 ) & 1
+
+    public function isTransactional( self ) -> Boolean:
+
+        """
+        Check if this batch belongs to a transaction (attribute bit 4).
+
+        Returns:
+            Boolean:
+                True if transactional.
+        """
+
+        return ( ( self.attributes >> 4 ) & 1 ) == 1
+
+    public function isControlBatch( self ) -> Boolean:
+
+        """
+        Check if this is a control batch (attribute bit 5).
+        Control batches contain transaction markers, not user data.
+
+        Returns:
+            Boolean:
+                True if control batch.
+        """
+
+        return ( ( self.attributes >> 5 ) & 1 ) == 1
+
+    public function getRecord( self, I64 recordIndex ) -> KafkaRecord:
+
+        """
+        Retrieve a record by index from the decoded records array.
+
+        Parameters:
+            recordIndex (I64):
+                Zero-based record index.
+
+        Returns:
+            KafkaRecord:
+                The record at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 recordSlot = self.recordsAddress + recordIndex * 8
+        I64 recordPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+        ?KafkaRecord record = None
+        asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+        return record
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the entire batch into the buffer. Computes CRC-32C over
+        the attributes-through-records region and writes it into the
+        header. Records must already be populated.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer for the encoded batch.
+
+        Complexity:
+            Time: O(n) where n is total record bytes
+            Space: O(n) for CRC computation buffer
+        """
+
+        buffer.putI64( self.baseOffset )
+
+        I64 batchLengthPosition = buffer.position()
+        buffer.putI32( 0 )
+
+        buffer.putI32( self.partitionLeaderEpoch )
+        buffer.putI8( self.magic )
+
+        I64 crcPosition = buffer.position()
+        buffer.putI32( 0 )
+
+        I64 crcStartPosition = buffer.position()
+
+        buffer.putI16( self.attributes )
+        buffer.putI32( self.lastOffsetDelta )
+        buffer.putI64( self.firstTimestamp )
+        buffer.putI64( self.maxTimestamp )
+        buffer.putI64( self.producerId )
+        buffer.putI16( self.producerEpoch )
+        buffer.putI32( self.baseSequence )
+        buffer.putI32( self.recordCount )
+
+        I64 recordIndex = 0
+        while recordIndex < self.recordCount:
+            I64 recordSlot = self.recordsAddress + recordIndex * 8
+            I64 recordPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+            ?KafkaRecord record = None
+            asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+            record.encode( buffer )
+            recordIndex = recordIndex + 1
+
+        I64 crcEndPosition = buffer.position()
+        I64 crcLength = crcEndPosition - crcStartPosition
+
+        I64 crcDataAddress = buffer.address() + crcStartPosition
+        I64 computedCrc = crc32c( crcDataAddress, crcLength )
+        self.crcValue = computedCrc
+
+        I64 crcWriteAddress = buffer.address() + crcPosition
+        writeByteAt( crcWriteAddress, 0, ( computedCrc >> 24 ) & 255 )
+        writeByteAt( crcWriteAddress, 1, ( computedCrc >> 16 ) & 255 )
+        writeByteAt( crcWriteAddress, 2, ( computedCrc >> 8 ) & 255 )
+        writeByteAt( crcWriteAddress, 3, computedCrc & 255 )
+
+        I64 totalBatchLength = crcEndPosition - batchLengthPosition - 4
+        I64 batchLengthAddress = buffer.address() + batchLengthPosition
+        writeByteAt( batchLengthAddress, 0, ( totalBatchLength >> 24 ) & 255 )
+        writeByteAt( batchLengthAddress, 1, ( totalBatchLength >> 16 ) & 255 )
+        writeByteAt( batchLengthAddress, 2, ( totalBatchLength >> 8 ) & 255 )
+        writeByteAt( batchLengthAddress, 3, totalBatchLength & 255 )
+
+        self.batchLength = totalBatchLength
+
+    public function decode( self, BinaryBuffer buffer ) -> Boolean:
+
+        """
+        Decode a batch from the buffer. Reads header fields, verifies
+        CRC-32C, then decodes individual records.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded batch.
+
+        Returns:
+            Boolean:
+                True if CRC verification passed, False if corrupted.
+
+        Complexity:
+            Time: O(n) where n is total record bytes
+            Space: O(r) where r is number of records
+        """
+
+        self.baseOffset = buffer.getI64()
+        self.batchLength = buffer.getI32()
+        self.partitionLeaderEpoch = buffer.getI32()
+        self.magic = buffer.getI8()
+        self.crcValue = buffer.getI32()
+
+        I64 crcStartPosition = buffer.readPos()
+
+        self.attributes = buffer.getI16()
+        self.lastOffsetDelta = buffer.getI32()
+        self.firstTimestamp = buffer.getI64()
+        self.maxTimestamp = buffer.getI64()
+        self.producerId = buffer.getI64()
+        self.producerEpoch = buffer.getI16()
+        self.baseSequence = buffer.getI32()
+        self.recordCount = buffer.getI32()
+
+        I64 crcEndPosition = buffer.readPos()
+        I64 recordsStartPosition = crcEndPosition
+
+        I64 headerCrcLength = crcEndPosition - crcStartPosition
+        I64 remainingBatchBytes = self.batchLength - 9 - headerCrcLength
+        I64 totalCrcLength = headerCrcLength + remainingBatchBytes
+
+        I64 crcDataAddress = buffer.address() + crcStartPosition
+        I64 computedCrc = crc32c( crcDataAddress, totalCrcLength )
+
+        if computedCrc != ( self.crcValue & 4294967295 ):
+            return False
+
+        if self.recordCount > 0:
+            self.recordsAddress = alloc( self.recordCount * 8 )
+            I64 recordIndex = 0
+            while recordIndex < self.recordCount:
+                KafkaRecord record = new KafkaRecord()
+                record.decode( buffer )
+                I64 recordPtr = addressof record
+                I64 recordSlot = self.recordsAddress + recordIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" recordSlot, "r" recordPtr ) : clobber( "memory" )
+                recordIndex = recordIndex + 1
+
+        return True
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all records and their content.
+
+        Complexity:
+            Time: O(r * h) where r=records, h=avg headers per record
+            Space: O(1)
+        """
+
+        if self.recordsAddress != 0:
+            I64 recordIndex = 0
+            while recordIndex < self.recordCount:
+                I64 recordSlot = self.recordsAddress + recordIndex * 8
+                I64 recordPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" recordSlot ) : clobber()
+                ?KafkaRecord record = None
+                asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+                record.destroy()
+                recordIndex = recordIndex + 1
+            dealloc( self.recordsAddress )
+            self.recordsAddress = 0
+
+public class RecordBatchBuilder:
+
+    """
+    Accumulates records into a RecordBatch. Manages offset deltas,
+    timestamp deltas, and record array growth. Call build() to produce
+    the final encoded batch.
+    """
+
+    protect I64 baseOffset
+    protect I64 baseTimestamp
+    protect I64 maxTimestamp
+    protect I64 producerId
+    protect I64 producerEpoch
+    protect I64 baseSequence
+    protect I64 compressionType
+    protect Boolean isTransactional
+    protect I64 recordCount
+    protect I64 recordCapacity
+    protect I64 recordsAddress
+
+    public function RecordBatchBuilder( self, I64 baseOffset, I64 baseTimestamp, I64 producerId, I64 producerEpoch, I64 baseSequence, I64 compressionType, Boolean isTransactional ) -> Void:
+
+        """
+        Parameters:
+            baseOffset (I64):
+                Starting offset for the batch.
+            baseTimestamp (I64):
+                Timestamp of the first record (used to compute deltas).
+            producerId (I64):
+                Idempotent producer ID (-1 if not idempotent).
+            producerEpoch (I64):
+                Producer epoch (-1 if not idempotent).
+            baseSequence (I64):
+                First sequence number (-1 if not idempotent).
+            compressionType (I64):
+                Compression codec (0=none, 1=gzip, 2=snappy, 3=lz4, 4=zstd).
+            isTransactional (Boolean):
+                True if this batch is part of a transaction.
+        """
+
+        self.baseOffset = baseOffset
+        self.baseTimestamp = baseTimestamp
+        self.maxTimestamp = baseTimestamp
+        self.producerId = producerId
+        self.producerEpoch = producerEpoch
+        self.baseSequence = baseSequence
+        self.compressionType = compressionType
+        self.isTransactional = isTransactional
+        self.recordCount = 0
+        self.recordCapacity = 16
+        self.recordsAddress = alloc( self.recordCapacity * 8 )
+
+    public function append( self, I64 timestamp, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength, I64 headerCount, I64 headersAddress ) -> I64:
+
+        """
+        Append a record to this batch. Computes offset and timestamp
+        deltas automatically.
+
+        Parameters:
+            timestamp (I64):
+                Record timestamp in milliseconds.
+            keyAddress (I64):
+                Address of the key bytes (0 for null key).
+            keyLength (I64):
+                Key length in bytes (-1 for null key).
+            valueAddress (I64):
+                Address of the value bytes (0 for null value).
+            valueLength (I64):
+                Value length in bytes (-1 for null value).
+            headerCount (I64):
+                Number of headers.
+            headersAddress (I64):
+                Address of the headers pointer array.
+
+        Returns:
+            I64:
+                The offset delta assigned to this record.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.recordCount >= self.recordCapacity:
+            I64 newCapacity = self.recordCapacity * 2
+            I64 newRecordsAddress = alloc( newCapacity * 8 )
+            copyBytes( self.recordsAddress, 0, newRecordsAddress, 0, self.recordCount * 8 )
+            dealloc( self.recordsAddress )
+            self.recordsAddress = newRecordsAddress
+            self.recordCapacity = newCapacity
+
+        I64 offsetDelta = self.recordCount
+        I64 timestampDelta = timestamp - self.baseTimestamp
+
+        if timestamp > self.maxTimestamp:
+            self.maxTimestamp = timestamp
+
+        KafkaRecord record = new KafkaRecord()
+        record.offsetDelta = offsetDelta
+        record.timestampDelta = timestampDelta
+        record.keyAddress = keyAddress
+        record.keyLength = keyLength
+        record.valueAddress = valueAddress
+        record.valueLength = valueLength
+        record.headerCount = headerCount
+        record.headersAddress = headersAddress
+
+        I64 recordPtr = addressof record
+        I64 recordSlot = self.recordsAddress + self.recordCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" recordSlot, "r" recordPtr ) : clobber( "memory" )
+
+        self.recordCount = self.recordCount + 1
+        return offsetDelta
+
+    public function build( self ) -> RecordBatch:
+
+        """
+        Construct a RecordBatch from accumulated records. Transfers
+        ownership of the records array to the batch.
+
+        Returns:
+            RecordBatch:
+                The completed batch ready for encoding.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        RecordBatch batch = new RecordBatch()
+        batch.baseOffset = self.baseOffset
+        batch.magic = MAGIC_VALUE
+        batch.firstTimestamp = self.baseTimestamp
+        batch.maxTimestamp = self.maxTimestamp
+        batch.producerId = self.producerId
+        batch.producerEpoch = self.producerEpoch
+        batch.baseSequence = self.baseSequence
+        batch.recordCount = self.recordCount
+        batch.recordsAddress = self.recordsAddress
+
+        I64 attributeFlags = self.compressionType & 7
+        if self.isTransactional:
+            attributeFlags = attributeFlags | 16
+        batch.attributes = attributeFlags
+
+        if self.recordCount > 0:
+            batch.lastOffsetDelta = self.recordCount - 1
+
+        self.recordsAddress = 0
+        self.recordCount = 0
+
+        return batch
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release builder resources without building. Does NOT destroy
+        individual records — caller retains ownership of key/value
+        buffers passed to append().
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.recordsAddress != 0:
+            dealloc( self.recordsAddress )
+            self.recordsAddress = 0
+
+export {
+    RECORD_BATCH_OVERHEAD,
+    MAGIC_VALUE,
+    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
+    COMPRESSION_LZ4, COMPRESSION_ZSTD,
+    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
+    RecordBatch,
+    RecordBatchBuilder
+}

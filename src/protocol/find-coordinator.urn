@@ -1,0 +1,164 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/find-coordinator.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka FindCoordinator request/response (API key 10). Locates the
+# coordinator broker for a consumer group or transaction. Returns
+# the coordinator's node ID, host, and port.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.find_coordinator
+
+from uranite.encoding.buffer import BinaryBuffer
+from protocol.types import {
+    writeString, readString,
+    writeCompactString, readCompactString,
+    writeTaggedFields, skipTaggedFields
+}
+
+const I64 COORDINATOR_TYPE_GROUP = 0
+"""Coordinator type for consumer groups."""
+
+const I64 COORDINATOR_TYPE_TRANSACTION = 1
+"""Coordinator type for transactional producers."""
+
+public class FindCoordinatorRequest:
+
+    """
+    Kafka FindCoordinator request. Asks the broker which node is the
+    coordinator for a given group or transaction key.
+    """
+
+    public String coordinatorKey
+    public I64 coordinatorType
+    public I64 apiVersion
+
+    public function FindCoordinatorRequest( self, String coordinatorKey, I64 coordinatorType, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            coordinatorKey (String):
+                The group ID or transactional ID to look up.
+            coordinatorType (I64):
+                0 for group coordinator, 1 for transaction coordinator.
+            apiVersion (I64):
+                API version for encoding.
+        """
+
+        self.coordinatorKey = coordinatorKey
+        self.coordinatorType = coordinatorType
+        self.apiVersion = apiVersion
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the FindCoordinator request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is key length
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 3
+
+        if flexible:
+            writeCompactString( buffer, self.coordinatorKey )
+        else:
+            writeString( buffer, self.coordinatorKey )
+
+        if self.apiVersion >= 1:
+            buffer.putI8( self.coordinatorType )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+public class FindCoordinatorResponse:
+
+    """
+    Decoded FindCoordinator response with the coordinator's connection
+    information.
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+    public ?String errorMessage
+    public I64 nodeId
+    public String host
+    public I64 port
+
+    public function FindCoordinatorResponse( self ) -> Void:
+
+        """
+        Construct an empty FindCoordinator response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+        self.errorMessage = None
+        self.nodeId = -1
+        self.host = ""
+        self.port = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a FindCoordinator response from the buffer.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(n) where n is host string length
+            Space: O(n)
+        """
+
+        Boolean flexible = apiVersion >= 3
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        self.errorCode = buffer.getI16()
+
+        if apiVersion >= 1:
+            if flexible:
+                self.errorMessage = readCompactString( buffer )
+            else:
+                self.errorMessage = readString( buffer )
+
+        self.nodeId = buffer.getI32()
+
+        if flexible:
+            self.host = readCompactString( buffer )
+        else:
+            self.host = readString( buffer )
+
+        self.port = buffer.getI32()
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+export {
+    COORDINATOR_TYPE_GROUP, COORDINATOR_TYPE_TRANSACTION,
+    FindCoordinatorRequest,
+    FindCoordinatorResponse
+}

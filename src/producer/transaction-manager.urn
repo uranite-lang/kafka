@@ -1,0 +1,487 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/transaction-manager.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Transaction manager for exactly-once semantics. Manages producer ID
+# and epoch, sequence number tracking, and transaction lifecycle.
+#
+# Transaction states:
+#   UNINITIALIZED -> READY -> IN_TRANSACTION ->
+#   COMMITTING_TRANSACTION | ABORTING_TRANSACTION -> READY
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer.transactionmanager
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from client import KafkaClient
+from connection import BrokerConnection
+from protocol.api import API_INIT_PRODUCER_ID, API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_ADD_OFFSETS_TO_TXN
+from protocol.header import readResponseHeader
+from protocol.init-producer-id import InitProducerIdRequest, InitProducerIdResponse
+from protocol.add-partitions-to-txn import AddPartitionsToTxnTopic, AddPartitionsToTxnRequest, AddPartitionsToTxnResponse
+from protocol.end-txn import EndTxnRequest, EndTxnResponse
+from protocol.add-offsets-to-txn import AddOffsetsToTxnRequest, AddOffsetsToTxnResponse
+
+const I64 TXN_UNINITIALIZED = 0
+const I64 TXN_READY = 1
+const I64 TXN_IN_TRANSACTION = 2
+const I64 TXN_COMMITTING = 3
+const I64 TXN_ABORTING = 4
+const I64 TXN_FATAL_ERROR = 5
+
+const I64 MAX_SEQUENCE_PARTITIONS = 256
+
+public class TransactionManager:
+
+    """
+    Manages transactional and idempotent producer state. Tracks the
+    producer ID, epoch, per-partition sequence numbers, and transaction
+    lifecycle transitions.
+    """
+
+    protect Spinlock stateLock
+    protect I64 transactionState
+    protect String transactionalId
+    protect I64 producerId
+    protect I64 producerEpoch
+    protect I64 transactionTimeoutMs
+    protect I64 sequencePartitionCount
+    protect I64 sequencePartitionIdsAddress
+    protect I64 sequenceNumbersAddress
+    protect Boolean isTransactional
+
+    public function TransactionManager( self, String transactionalId, I64 transactionTimeoutMs ) -> Void:
+
+        """
+        Parameters:
+            transactionalId (String):
+                Transactional ID (empty string for idempotent-only).
+            transactionTimeoutMs (I64):
+                Transaction timeout in milliseconds.
+        """
+
+        self.stateLock = new Spinlock()
+        self.transactionState = TXN_UNINITIALIZED
+        self.transactionalId = transactionalId
+        self.producerId = -1
+        self.producerEpoch = -1
+        self.transactionTimeoutMs = transactionTimeoutMs
+        self.sequencePartitionCount = 0
+        self.sequencePartitionIdsAddress = alloc( MAX_SEQUENCE_PARTITIONS * 8 )
+        self.sequenceNumbersAddress = alloc( MAX_SEQUENCE_PARTITIONS * 8 )
+        self.isTransactional = stringLen( transactionalId ) > 0
+
+    public function initializeTransactions( self, KafkaClient client ) -> Boolean:
+
+        """
+        Initialize the producer ID and epoch via InitProducerId RPC.
+
+        Parameters:
+            client (KafkaClient):
+                Client for sending the request.
+
+        Returns:
+            Boolean:
+                True if initialization succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = client.leastLoadedConnection()
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        InitProducerIdRequest initRequest = new InitProducerIdRequest( 0, self.transactionalId, self.transactionTimeoutMs )
+        initRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_INIT_PRODUCER_ID, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        InitProducerIdResponse initResponse = new InitProducerIdResponse( 0 )
+        initResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if initResponse.errorCode != 0:
+            return False
+
+        self.stateLock.acquire()
+        self.producerId = initResponse.producerId
+        self.producerEpoch = initResponse.producerEpoch
+        self.transactionState = TXN_READY
+        self.stateLock.release()
+
+        return True
+
+    public function beginTransaction( self ) -> Boolean:
+
+        """
+        Begin a new transaction. Only valid when state is READY.
+
+        Returns:
+            Boolean:
+                True if the transaction was started.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.transactionState != TXN_READY:
+            self.stateLock.release()
+            return False
+        self.transactionState = TXN_IN_TRANSACTION
+        self.stateLock.release()
+        return True
+
+    public function addPartitionToTransaction( self, KafkaClient client, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Register a topic-partition as part of the current transaction.
+
+        Parameters:
+            client (KafkaClient):
+                Client for sending the request.
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was added.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.transactionState != TXN_IN_TRANSACTION:
+            return False
+
+        ?BrokerConnection connection = client.leastLoadedConnection()
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        AddPartitionsToTxnRequest addRequest = new AddPartitionsToTxnRequest( 0, self.transactionalId, self.producerId, self.producerEpoch )
+
+        AddPartitionsToTxnTopic addTopic = new AddPartitionsToTxnTopic( topicName )
+        addTopic.addPartition( partitionIndex )
+        addRequest.addTopic( addTopic )
+        addRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_ADD_PARTITIONS_TO_TXN, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        AddPartitionsToTxnResponse addResponse = new AddPartitionsToTxnResponse( 0 )
+        addResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        return True
+
+    public function commitTransaction( self, KafkaClient client ) -> Boolean:
+
+        """
+        Commit the current transaction.
+
+        Parameters:
+            client (KafkaClient):
+                Client for sending the request.
+
+        Returns:
+            Boolean:
+                True if the commit succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.transactionState != TXN_IN_TRANSACTION:
+            self.stateLock.release()
+            return False
+        self.transactionState = TXN_COMMITTING
+        self.stateLock.release()
+
+        ?BrokerConnection connection = client.leastLoadedConnection()
+        if connection is None:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        EndTxnRequest endRequest = new EndTxnRequest( 0, self.transactionalId, self.producerId, self.producerEpoch, True )
+        endRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_END_TXN, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        EndTxnResponse endResponse = new EndTxnResponse( 0 )
+        endResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if endResponse.errorCode != 0:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        self.stateLock.acquire()
+        self.transactionState = TXN_READY
+        self.stateLock.release()
+        return True
+
+    public function abortTransaction( self, KafkaClient client ) -> Boolean:
+
+        """
+        Abort the current transaction.
+
+        Parameters:
+            client (KafkaClient):
+                Client for sending the request.
+
+        Returns:
+            Boolean:
+                True if the abort succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        self.stateLock.acquire()
+        if self.transactionState != TXN_IN_TRANSACTION:
+            self.stateLock.release()
+            return False
+        self.transactionState = TXN_ABORTING
+        self.stateLock.release()
+
+        ?BrokerConnection connection = client.leastLoadedConnection()
+        if connection is None:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        EndTxnRequest endRequest = new EndTxnRequest( 0, self.transactionalId, self.producerId, self.producerEpoch, False )
+        endRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_END_TXN, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            self.transactionState = TXN_FATAL_ERROR
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        EndTxnResponse endResponse = new EndTxnResponse( 0 )
+        endResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        self.stateLock.acquire()
+        self.transactionState = TXN_READY
+        self.stateLock.release()
+        return True
+
+    public function sendOffsetsToTransaction( self, KafkaClient client, String groupId ) -> Boolean:
+
+        """
+        Associate a consumer group's offsets with this transaction.
+
+        Parameters:
+            client (KafkaClient):
+                Client for sending the request.
+            groupId (String):
+                Consumer group ID.
+
+        Returns:
+            Boolean:
+                True if the operation succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.transactionState != TXN_IN_TRANSACTION:
+            return False
+
+        ?BrokerConnection connection = client.leastLoadedConnection()
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        AddOffsetsToTxnRequest addOffsetsRequest = new AddOffsetsToTxnRequest( 0, self.transactionalId, self.producerId, self.producerEpoch, groupId )
+        addOffsetsRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_ADD_OFFSETS_TO_TXN, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        AddOffsetsToTxnResponse addOffsetsResponse = new AddOffsetsToTxnResponse( 0 )
+        addOffsetsResponse.decode( responseBuffer )
+        responseBuffer.destroy()
+
+        return addOffsetsResponse.errorCode == 0
+
+    public function getProducerId( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Current producer ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.producerId
+
+    public function getProducerEpoch( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Current producer epoch.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.producerEpoch
+
+    public function nextSequence( self, I64 partitionId ) -> I64:
+
+        """
+        Get and increment the sequence number for a partition.
+
+        Parameters:
+            partitionId (I64):
+                Unique partition identifier.
+
+        Returns:
+            I64:
+                Next sequence number.
+
+        Complexity:
+            Time: O(p) where p is tracked partitions
+            Space: O(1)
+        """
+
+        I64 searchIndex = 0
+        while searchIndex < self.sequencePartitionCount:
+            I64 pidSlot = self.sequencePartitionIdsAddress + searchIndex * 8
+            I64 storedPid = 0
+            asm volatile "movq ($1), $0" : output( "=r" storedPid ) : input( "r" pidSlot ) : clobber()
+            if storedPid == partitionId:
+                I64 seqSlot = self.sequenceNumbersAddress + searchIndex * 8
+                I64 currentSeq = 0
+                asm volatile "movq ($1), $0" : output( "=r" currentSeq ) : input( "r" seqSlot ) : clobber()
+                I64 nextSeq = currentSeq + 1
+                asm volatile "movq $1, ($0)" : output() : input( "r" seqSlot, "r" nextSeq ) : clobber( "memory" )
+                return currentSeq
+            searchIndex = searchIndex + 1
+
+        if self.sequencePartitionCount < MAX_SEQUENCE_PARTITIONS:
+            I64 pidSlot = self.sequencePartitionIdsAddress + self.sequencePartitionCount * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" pidSlot, "r" partitionId ) : clobber( "memory" )
+            I64 seqSlot = self.sequenceNumbersAddress + self.sequencePartitionCount * 8
+            I64 one = 1
+            asm volatile "movq $1, ($0)" : output() : input( "r" seqSlot, "r" one ) : clobber( "memory" )
+            self.sequencePartitionCount = self.sequencePartitionCount + 1
+            return 0
+
+        return -1
+
+    public function getTransactionState( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Current transaction state constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.transactionState
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release sequence tracking storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.sequencePartitionIdsAddress != 0:
+            dealloc( self.sequencePartitionIdsAddress )
+            self.sequencePartitionIdsAddress = 0
+        if self.sequenceNumbersAddress != 0:
+            dealloc( self.sequenceNumbersAddress )
+            self.sequenceNumbersAddress = 0
+
+export {
+    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
+    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+    TransactionManager
+}

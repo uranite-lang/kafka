@@ -1,0 +1,94 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/compound-stat.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# CompoundStat produces multiple named measurables from a single
+# underlying statistic. For example, a Percentiles stat can produce
+# p50, p95, p99 as separate named metrics from one sample set.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.compoundstat
+
+from uranite.memory.allocator import alloc, dealloc
+from metrics.metric-name import MetricName
+from metrics.measurable import Measurable
+
+const I64 MAX_NAMED_MEASURABLES = 16
+
+public class NamedMeasurable:
+
+    """
+    Pairs a MetricName with a Measurable for compound stat registration.
+    """
+
+    public MetricName metricName
+    public Measurable measurable
+
+    public function NamedMeasurable( self, MetricName metricName, Measurable measurable ) -> Void:
+
+        """
+        Parameters:
+            metricName (MetricName):
+                Identity for this sub-metric.
+            measurable (Measurable):
+                The measurement source.
+        """
+
+        self.metricName = metricName
+        self.measurable = measurable
+
+public interface CompoundStat:
+
+    """
+    A statistic that produces multiple named measurable values.
+    Each named measurable is registered as a separate metric in
+    the registry.
+    """
+
+    public function namedMeasurableCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of named measurables this stat produces.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+    public function getNamedMeasurable( self, I64 measurableIndex ) -> NamedMeasurable:
+
+        """
+        Get a named measurable by index.
+
+        Parameters:
+            measurableIndex (I64):
+                Zero-based index.
+
+        Returns:
+            NamedMeasurable:
+                The named measurable at that index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+export {
+    NamedMeasurable,
+    CompoundStat
+}

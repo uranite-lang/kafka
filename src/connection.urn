@@ -1,0 +1,587 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/connection.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Single TCP connection to a Kafka broker. Handles Kafka framing
+# (4-byte length prefix), correlation ID tracking, connection state
+# machine, API version negotiation, SASL authentication, and optional
+# TLS encryption for SSL/SASL_SSL security protocols.
+#
+# State machine:
+#   DISCONNECTED -> CONNECTING -> TLS_HANDSHAKE -> CONNECTED ->
+#   API_VERSIONS -> SASL_HANDSHAKE -> SASL_AUTH -> READY
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.connection
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.encoding.binary import copyBytes
+from uranite.net.socket import socketCreate, socketConnect, socketSend, socketRecv, socketClose, tcpConnect, buildSockaddrIn
+from uranite.net.tls import TlsSocket
+from protocol.header import writeRequestHeader, readResponseHeader
+from protocol.api import API_API_VERSIONS, API_SASL_HANDSHAKE, API_SASL_AUTHENTICATE
+from protocol.api-versions import ApiVersionsRequest, ApiVersionsResponse
+from protocol.sasl-handshake import SaslHandshakeRequest, SaslHandshakeResponse
+from protocol.sasl-authenticate import SaslAuthenticateRequest, SaslAuthenticateResponse
+from sasl.mechanism import SaslMechanism
+
+const I64 STATE_DISCONNECTED = 0
+const I64 STATE_CONNECTING = 1
+const I64 STATE_HANDSHAKE = 2
+const I64 STATE_CONNECTED = 3
+const I64 STATE_API_VERSIONS = 4
+const I64 STATE_SASL_HANDSHAKE = 5
+const I64 STATE_SASL_AUTH = 6
+const I64 STATE_READY = 7
+const I64 STATE_FAILED = 8
+const I64 STATE_TLS_HANDSHAKE = 9
+
+const I64 SECURITY_PLAINTEXT = 0
+const I64 SECURITY_SSL = 1
+const I64 SECURITY_SASL_PLAINTEXT = 2
+const I64 SECURITY_SASL_SSL = 3
+
+const I64 MAX_IN_FLIGHT = 256
+const I64 RECEIVE_BUFFER_SIZE = 65536
+const I64 SEND_BUFFER_SIZE = 65536
+
+public class BrokerConnection:
+
+    """
+    A single TCP connection to a Kafka broker with protocol framing,
+    correlation ID tracking, and SASL authentication support.
+    """
+
+    public I64 ipAddress
+    public I64 port
+    public I64 nodeId
+    public I64 connectionState
+    public String clientId
+    public I64 securityProtocol
+    protect I64 socketFd
+    protect ?TlsSocket tlsSocket
+    protect Spinlock sendLock
+    protect I64 nextCorrelationId
+    protect I64 apiVersionsAddress
+    protect I64 apiVersionCount
+    protect I64 receiveBufferAddress
+    protect I64 sendBufferAddress
+
+    public function BrokerConnection( self, I64 ipAddress, I64 port, I64 nodeId, String clientId, I64 securityProtocol ) -> Void:
+
+        """
+        Parameters:
+            ipAddress (I64):
+                Broker IPv4 address as 32-bit packed integer.
+            port (I64):
+                Broker port.
+            nodeId (I64):
+                Broker node identifier.
+            clientId (String):
+                Client identifier for request headers.
+            securityProtocol (I64):
+                Security protocol constant (SECURITY_PLAINTEXT,
+                SECURITY_SSL, SECURITY_SASL_PLAINTEXT, or
+                SECURITY_SASL_SSL).
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.ipAddress = ipAddress
+        self.port = port
+        self.nodeId = nodeId
+        self.clientId = clientId
+        self.securityProtocol = securityProtocol
+        self.connectionState = STATE_DISCONNECTED
+        self.socketFd = -1
+        self.tlsSocket = None
+        self.sendLock = new Spinlock()
+        self.nextCorrelationId = 1
+        self.apiVersionsAddress = 0
+        self.apiVersionCount = 0
+        self.receiveBufferAddress = alloc( RECEIVE_BUFFER_SIZE )
+        self.sendBufferAddress = alloc( SEND_BUFFER_SIZE )
+
+    public function connect( self ) -> Boolean:
+
+        """
+        Establish the TCP connection to the broker.
+
+        Returns:
+            Boolean:
+                True if the connection was established.
+
+        Complexity:
+            Time: O(1) system call
+            Space: O(1)
+        """
+
+        if self.connectionState != STATE_DISCONNECTED:
+            return False
+
+        self.connectionState = STATE_CONNECTING
+        self.socketFd = tcpConnect( self.ipAddress, self.port )
+        if self.socketFd < 0:
+            self.connectionState = STATE_FAILED
+            return False
+
+        if self.securityProtocol == SECURITY_SSL or self.securityProtocol == SECURITY_SASL_SSL:
+            self.connectionState = STATE_TLS_HANDSHAKE
+            TlsSocket newTlsSocket = new TlsSocket( self.socketFd )
+            I64 handshakeResult = newTlsSocket.performHandshake()
+            if handshakeResult < 0:
+                newTlsSocket.destroy()
+                self.socketFd = -1
+                self.connectionState = STATE_FAILED
+                return False
+            self.tlsSocket = newTlsSocket
+
+        self.connectionState = STATE_CONNECTED
+        return True
+
+    public function negotiateApiVersions( self ) -> Boolean:
+
+        """
+        Send ApiVersions request and process response. Populates the
+        supported API versions table for this connection.
+
+        Returns:
+            Boolean:
+                True if negotiation succeeded.
+
+        Complexity:
+            Time: O(a) where a is number of API versions
+            Space: O(a)
+        """
+
+        if self.connectionState != STATE_CONNECTED:
+            return False
+
+        self.connectionState = STATE_API_VERSIONS
+
+        BinaryBuffer requestBuffer = new BinaryBuffer( 1024 )
+        I64 correlationId = self.allocateCorrelationId()
+
+        requestBuffer.putI32( 0 )
+        writeRequestHeader( requestBuffer, API_API_VERSIONS, 0, correlationId, self.clientId, 1 )
+
+        ApiVersionsRequest apiVersionsRequest = new ApiVersionsRequest( 0 )
+        apiVersionsRequest.encode( requestBuffer )
+
+        I64 requestSize = requestBuffer.position() - 4
+        I64 sizeAddress = requestBuffer.address()
+        writeByteAt( sizeAddress, 0, ( requestSize >> 24 ) & 255 )
+        writeByteAt( sizeAddress, 1, ( requestSize >> 16 ) & 255 )
+        writeByteAt( sizeAddress, 2, ( requestSize >> 8 ) & 255 )
+        writeByteAt( sizeAddress, 3, requestSize & 255 )
+
+        Boolean sendOk = self.sendRaw( requestBuffer.address(), requestBuffer.position() )
+        requestBuffer.destroy()
+
+        if not sendOk:
+            self.connectionState = STATE_FAILED
+            return False
+
+        ?BinaryBuffer responseBuffer = self.receiveResponse()
+        if responseBuffer is None:
+            self.connectionState = STATE_FAILED
+            return False
+
+        I64 responseCorrelationId = readResponseHeader( responseBuffer, 0 )
+
+        ApiVersionsResponse apiVersionsResponse = new ApiVersionsResponse( 0 )
+        apiVersionsResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if apiVersionsResponse.errorCode != 0:
+            self.connectionState = STATE_FAILED
+            return False
+
+        self.apiVersionCount = apiVersionsResponse.entryCount
+        self.apiVersionsAddress = apiVersionsResponse.entriesAddress
+
+        self.connectionState = STATE_CONNECTED
+        return True
+
+    public function authenticateSasl( self, ?SaslMechanism mechanism ) -> Boolean:
+
+        """
+        Perform SASL authentication using the provided mechanism.
+        Sends SaslHandshake then iterates SaslAuthenticate until
+        the mechanism reports complete.
+
+        Parameters:
+            mechanism (SaslMechanism):
+                The SASL mechanism to use.
+
+        Returns:
+            Boolean:
+                True if authentication succeeded.
+
+        Complexity:
+            Time: O(r) where r is number of auth round-trips
+            Space: O(m) where m is auth message size
+        """
+
+        if self.connectionState != STATE_CONNECTED:
+            return False
+        if mechanism is None:
+            return False
+
+        self.connectionState = STATE_SASL_HANDSHAKE
+
+        BinaryBuffer handshakeBuffer = new BinaryBuffer( 1024 )
+        I64 correlationId = self.allocateCorrelationId()
+
+        handshakeBuffer.putI32( 0 )
+        writeRequestHeader( handshakeBuffer, API_SASL_HANDSHAKE, 1, correlationId, self.clientId, 1 )
+
+        SaslHandshakeRequest handshakeRequest = new SaslHandshakeRequest( 1, mechanism.mechanismName() )
+        handshakeRequest.encode( handshakeBuffer )
+
+        I64 handshakeSize = handshakeBuffer.position() - 4
+        I64 handshakeSizeAddress = handshakeBuffer.address()
+        writeByteAt( handshakeSizeAddress, 0, ( handshakeSize >> 24 ) & 255 )
+        writeByteAt( handshakeSizeAddress, 1, ( handshakeSize >> 16 ) & 255 )
+        writeByteAt( handshakeSizeAddress, 2, ( handshakeSize >> 8 ) & 255 )
+        writeByteAt( handshakeSizeAddress, 3, handshakeSize & 255 )
+
+        Boolean sendOk = self.sendRaw( handshakeBuffer.address(), handshakeBuffer.position() )
+        handshakeBuffer.destroy()
+
+        if not sendOk:
+            self.connectionState = STATE_FAILED
+            return False
+
+        ?BinaryBuffer handshakeResponse = self.receiveResponse()
+        if handshakeResponse is None:
+            self.connectionState = STATE_FAILED
+            return False
+
+        readResponseHeader( handshakeResponse, 0 )
+        SaslHandshakeResponse saslHandshakeResponse = new SaslHandshakeResponse( 1 )
+        saslHandshakeResponse.decode( handshakeResponse, 1 )
+        handshakeResponse.destroy()
+
+        if saslHandshakeResponse.errorCode != 0:
+            self.connectionState = STATE_FAILED
+            return False
+
+        self.connectionState = STATE_SASL_AUTH
+
+        while not mechanism.isComplete():
+            I64 authBytesAddress = mechanism.authBytes()
+            I64 authBytesLength = mechanism.authBytesLength()
+
+            BinaryBuffer authBuffer = new BinaryBuffer( 4096 )
+            I64 authCorrelationId = self.allocateCorrelationId()
+
+            authBuffer.putI32( 0 )
+            writeRequestHeader( authBuffer, API_SASL_AUTHENTICATE, 1, authCorrelationId, self.clientId, 1 )
+
+            SaslAuthenticateRequest authRequest = new SaslAuthenticateRequest( authBytesAddress, authBytesLength, 1 )
+            authRequest.encode( authBuffer )
+
+            I64 authSize = authBuffer.position() - 4
+            I64 authSizeAddress = authBuffer.address()
+            writeByteAt( authSizeAddress, 0, ( authSize >> 24 ) & 255 )
+            writeByteAt( authSizeAddress, 1, ( authSize >> 16 ) & 255 )
+            writeByteAt( authSizeAddress, 2, ( authSize >> 8 ) & 255 )
+            writeByteAt( authSizeAddress, 3, authSize & 255 )
+
+            Boolean authSendOk = self.sendRaw( authBuffer.address(), authBuffer.position() )
+            authBuffer.destroy()
+
+            if not authSendOk:
+                self.connectionState = STATE_FAILED
+                return False
+
+            ?BinaryBuffer authResponse = self.receiveResponse()
+            if authResponse is None:
+                self.connectionState = STATE_FAILED
+                return False
+
+            readResponseHeader( authResponse, 0 )
+            SaslAuthenticateResponse saslAuthResponse = new SaslAuthenticateResponse( 1 )
+            saslAuthResponse.decode( authResponse, 1 )
+
+            if saslAuthResponse.errorCode != 0:
+                authResponse.destroy()
+                self.connectionState = STATE_FAILED
+                return False
+
+            mechanism.receive( saslAuthResponse.authBytesAddress, saslAuthResponse.authBytesLength )
+            authResponse.destroy()
+
+        self.connectionState = STATE_READY
+        return True
+
+    public function sendRequest( self, I64 apiKey, I64 apiVersion, BinaryBuffer requestBody ) -> I64:
+
+        """
+        Send a framed Kafka request and return the correlation ID.
+
+        Parameters:
+            apiKey (I64):
+                Kafka API key.
+            apiVersion (I64):
+                API version.
+            requestBody (BinaryBuffer):
+                Pre-encoded request body (without header).
+
+        Returns:
+            I64:
+                Correlation ID assigned to this request, or -1 on error.
+
+        Complexity:
+            Time: O(n) where n is request size
+            Space: O(n)
+        """
+
+        if self.connectionState != STATE_READY:
+            return -1
+
+        I64 correlationId = self.allocateCorrelationId()
+
+        I64 headerVersion = 1
+        if apiVersion >= 1:
+            headerVersion = 1
+
+        BinaryBuffer frameBuffer = new BinaryBuffer( requestBody.position() + 64 )
+        frameBuffer.putI32( 0 )
+        writeRequestHeader( frameBuffer, apiKey, apiVersion, correlationId, self.clientId, 1 )
+
+        copyBytes( requestBody.address(), 0, frameBuffer.address(), frameBuffer.position(), requestBody.position() )
+        frameBuffer.advanceWritePosition( requestBody.position() )
+
+        I64 frameSize = frameBuffer.position() - 4
+        I64 frameSizeAddress = frameBuffer.address()
+        writeByteAt( frameSizeAddress, 0, ( frameSize >> 24 ) & 255 )
+        writeByteAt( frameSizeAddress, 1, ( frameSize >> 16 ) & 255 )
+        writeByteAt( frameSizeAddress, 2, ( frameSize >> 8 ) & 255 )
+        writeByteAt( frameSizeAddress, 3, frameSize & 255 )
+
+        self.sendLock.acquire()
+        Boolean sendOk = self.sendRaw( frameBuffer.address(), frameBuffer.position() )
+        self.sendLock.release()
+
+        frameBuffer.destroy()
+
+        if not sendOk:
+            return -1
+
+        return correlationId
+
+    public function receiveResponse( self ) -> ?BinaryBuffer:
+
+        """
+        Receive a framed Kafka response. Reads the 4-byte length prefix,
+        then reads the full payload.
+
+        Returns:
+            ?BinaryBuffer:
+                Buffer containing the response (positioned after length),
+                or None on error.
+
+        Complexity:
+            Time: O(n) where n is response size
+            Space: O(n)
+        """
+
+        if self.tlsSocket is not None:
+            I64 tlsHeaderRead = self.tlsSocket.receive( self.receiveBufferAddress, 4 )
+            if tlsHeaderRead < 4:
+                return None
+        else:
+            I64 headerBytesRead = 0
+            while headerBytesRead < 4:
+                I64 bytesReceived = socketRecv( self.socketFd, self.receiveBufferAddress + headerBytesRead, 4 - headerBytesRead, 0 )
+                if bytesReceived <= 0:
+                    return None
+                headerBytesRead = headerBytesRead + bytesReceived
+
+        I64 responseByte0 = readByteAt( self.receiveBufferAddress, 0 )
+        I64 responseByte1 = readByteAt( self.receiveBufferAddress, 1 )
+        I64 responseByte2 = readByteAt( self.receiveBufferAddress, 2 )
+        I64 responseByte3 = readByteAt( self.receiveBufferAddress, 3 )
+        I64 responseLength = ( responseByte0 << 24 ) | ( responseByte1 << 16 ) | ( responseByte2 << 8 ) | responseByte3
+
+        if responseLength <= 0 or responseLength > 104857600:
+            return None
+
+        I64 responseDataAddress = alloc( responseLength )
+        I64 totalRead = 0
+        if self.tlsSocket is not None:
+            while totalRead < responseLength:
+                I64 chunkSize = responseLength - totalRead
+                if chunkSize > RECEIVE_BUFFER_SIZE:
+                    chunkSize = RECEIVE_BUFFER_SIZE
+                I64 tlsBytesReceived = self.tlsSocket.receive( responseDataAddress + totalRead, chunkSize )
+                if tlsBytesReceived <= 0:
+                    dealloc( responseDataAddress )
+                    return None
+                totalRead = totalRead + tlsBytesReceived
+        else:
+            while totalRead < responseLength:
+                I64 chunkSize = responseLength - totalRead
+                if chunkSize > RECEIVE_BUFFER_SIZE:
+                    chunkSize = RECEIVE_BUFFER_SIZE
+                I64 bytesReceived = socketRecv( self.socketFd, responseDataAddress + totalRead, chunkSize, 0 )
+                if bytesReceived <= 0:
+                    dealloc( responseDataAddress )
+                    return None
+                totalRead = totalRead + bytesReceived
+
+        BinaryBuffer responseBuffer = new BinaryBuffer( responseLength )
+        copyBytes( responseDataAddress, 0, responseBuffer.address(), 0, responseLength )
+        responseBuffer.advanceWritePosition( responseLength )
+        responseBuffer.flipForReading()
+        dealloc( responseDataAddress )
+
+        return responseBuffer
+
+    protect function sendRaw( self, I64 dataAddress, I64 dataLength ) -> Boolean:
+
+        """
+        Send raw bytes over the socket, handling partial writes.
+
+        Parameters:
+            dataAddress (I64):
+                Base address of the data.
+            dataLength (I64):
+                Number of bytes to send.
+
+        Returns:
+            Boolean:
+                True if all bytes were sent.
+
+        Complexity:
+            Time: O(n) where n is dataLength
+            Space: O(1)
+        """
+
+        if self.tlsSocket is not None:
+            I64 tlsSent = self.tlsSocket.send( dataAddress, dataLength )
+            return tlsSent >= 0
+
+        I64 totalSent = 0
+        while totalSent < dataLength:
+            I64 bytesSent = socketSend( self.socketFd, dataAddress + totalSent, dataLength - totalSent, 0 )
+            if bytesSent <= 0:
+                return False
+            totalSent = totalSent + bytesSent
+        return True
+
+    protect function allocateCorrelationId( self ) -> I64:
+
+        """
+        Get the next correlation ID (monotonically increasing).
+
+        Returns:
+            I64:
+                A unique correlation ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 correlationId = self.nextCorrelationId
+        self.nextCorrelationId = self.nextCorrelationId + 1
+        return correlationId
+
+    public function isReady( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if fully connected and authenticated.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.connectionState == STATE_READY
+
+    public function isConnected( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if TCP connection is established.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.connectionState >= STATE_CONNECTED and self.connectionState != STATE_FAILED
+
+    public function disconnect( self ) -> Void:
+
+        """
+        Close the TCP connection and reset state.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.tlsSocket is not None:
+            self.tlsSocket.close()
+            self.tlsSocket.destroy()
+            self.tlsSocket = None
+            self.socketFd = -1
+        else:
+            if self.socketFd >= 0:
+                socketClose( self.socketFd )
+                self.socketFd = -1
+        self.connectionState = STATE_DISCONNECTED
+
+    public function destroy( self ) -> Void:
+
+        """
+        Disconnect and release all connection resources.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.disconnect()
+        if self.receiveBufferAddress != 0:
+            dealloc( self.receiveBufferAddress )
+            self.receiveBufferAddress = 0
+        if self.sendBufferAddress != 0:
+            dealloc( self.sendBufferAddress )
+            self.sendBufferAddress = 0
+        if self.apiVersionsAddress != 0:
+            dealloc( self.apiVersionsAddress )
+            self.apiVersionsAddress = 0
+
+export {
+    STATE_DISCONNECTED, STATE_CONNECTING, STATE_HANDSHAKE,
+    STATE_CONNECTED, STATE_API_VERSIONS, STATE_SASL_HANDSHAKE,
+    STATE_SASL_AUTH, STATE_READY, STATE_FAILED, STATE_TLS_HANDSHAKE,
+    SECURITY_PLAINTEXT, SECURITY_SSL, SECURITY_SASL_PLAINTEXT, SECURITY_SASL_SSL,
+    BrokerConnection
+}

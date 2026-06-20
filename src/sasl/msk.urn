@@ -1,0 +1,805 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/msk.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL AWS_MSK_IAM authentication mechanism for Amazon MSK.
+#
+# Implements AWS Signature Version 4 request signing for Kafka SASL
+# authentication against Amazon Managed Streaming for Apache Kafka (MSK).
+# The mechanism constructs a JSON auth payload containing a signed
+# request with the "kafka-cluster:Connect" action.
+#
+# AWS Sig V4 signing process:
+#   1. Create canonical request (method, URI, query, headers, payload hash)
+#   2. Create string to sign (algorithm, timestamp, scope, canonical hash)
+#   3. Derive signing key: HMAC(HMAC(HMAC(HMAC("AWS4"+secret, date), region), service), "aws4_request")
+#   4. Compute signature = HMAC-SHA-256(signing_key, string_to_sign)
+#   5. Construct Authorization header
+#
+# The auth payload is a JSON object sent as SASL bytes:
+#   {
+#     "version": "2020_10_22",
+#     "host": "<broker>",
+#     "user-agent": "uranite-kafka/1.0",
+#     "action": "kafka-cluster:Connect",
+#     "x-amz-credential": "<accessKey>/<date>/<region>/kafka-cluster/aws4_request",
+#     "x-amz-algorithm": "AWS4-HMAC-SHA256",
+#     "x-amz-date": "<ISO8601>",
+#     "x-amz-signedheaders": "host",
+#     "x-amz-expires": "900",
+#     "x-amz-signature": "<hex signature>"
+#   }
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.msk
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.encoding.binary import copyBytes
+from uranite.crypto.sha256 import sha256, Sha256
+from uranite.crypto.hmac import hmacSha256
+from sasl.mechanism import SaslMechanism
+
+const I64 MSK_STATE_INITIAL = 0
+const I64 MSK_STATE_SENT = 1
+const I64 MSK_STATE_COMPLETE = 2
+
+const I64 MSK_MAX_PAYLOAD_SIZE = 4096
+const I64 SHA256_DIGEST_SIZE = 32
+
+public class MskIamMechanism implements SaslMechanism:
+
+    """
+    SASL AWS_MSK_IAM mechanism for authenticating to Amazon MSK clusters.
+    Uses AWS Signature Version 4 to sign a kafka-cluster:Connect request.
+
+    Requires AWS credentials (access key ID and secret access key) and
+    the MSK broker hostname. Optional session token for temporary
+    credentials (STS AssumeRole).
+    """
+
+    protect I64 state
+    protect I64 payloadAddress
+    protect I64 payloadLength
+    protect String accessKeyId
+    protect String secretAccessKey
+    protect String sessionToken
+    protect String region
+    protect String brokerHost
+    protect Boolean authenticated
+
+    public function MskIamMechanism( self, String accessKeyId, String secretAccessKey, String sessionToken, String region, String brokerHost ) -> Void:
+
+        """
+        Parameters:
+            accessKeyId (String):
+                AWS access key ID.
+            secretAccessKey (String):
+                AWS secret access key.
+            sessionToken (String):
+                AWS session token (empty string if not using temporary credentials).
+            region (String):
+                AWS region (e.g. "us-east-1").
+            brokerHost (String):
+                MSK broker hostname.
+
+        Complexity:
+            Time: O(signing cost)
+            Space: O(MSK_MAX_PAYLOAD_SIZE)
+        """
+
+        self.state = MSK_STATE_INITIAL
+        self.payloadAddress = alloc( MSK_MAX_PAYLOAD_SIZE )
+        self.payloadLength = 0
+        self.accessKeyId = accessKeyId
+        self.secretAccessKey = secretAccessKey
+        self.sessionToken = sessionToken
+        self.region = region
+        self.brokerHost = brokerHost
+        self.authenticated = False
+
+        self.buildAuthPayload()
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Returns:
+            String:
+                "AWS_MSK_IAM".
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return "AWS_MSK_IAM"
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Address of the JSON auth payload.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.payloadAddress
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Payload length.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.payloadLength
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's response. MSK IAM is single-round-trip:
+        the server returns an empty success or error JSON response.
+
+        Parameters:
+            serverBytesAddress (I64):
+                Address of server response.
+            serverBytesLength (I64):
+                Length of server response.
+
+        Returns:
+            Boolean:
+                True when authentication is complete.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.state == MSK_STATE_INITIAL:
+            self.state = MSK_STATE_COMPLETE
+            self.authenticated = True
+            return True
+        return True
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if authenticated.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.authenticated
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release auth payload buffer.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.payloadAddress != 0:
+            dealloc( self.payloadAddress )
+            self.payloadAddress = 0
+
+    protect function buildAuthPayload( self ) -> Void:
+
+        """
+        Construct the AWS Sig V4 signed JSON auth payload.
+
+        Steps:
+          1. Get current UTC timestamp from clock_gettime
+          2. Format date string (YYYYMMDD) and datetime (YYYYMMDDTHHMMSSZ)
+          3. Build canonical request for kafka-cluster:Connect
+          4. Sign using HMAC-SHA-256 chain
+          5. Assemble JSON payload with all required fields
+
+        Complexity:
+            Time: O(HMAC chain cost)
+            Space: O(canonical request + signing intermediaries)
+        """
+
+        I64 timestampSeconds = self.getCurrentTimestamp()
+
+        I64 dateTimeAddress = alloc( 20 )
+        I64 dateAddress = alloc( 8 )
+        self.formatTimestamp( timestampSeconds, dateTimeAddress, dateAddress )
+
+        I64 hostAddress = stringToPtr( self.brokerHost )
+        I64 hostLength = stringLen( self.brokerHost )
+
+        I64 canonicalRequestAddress = alloc( 1024 )
+        I64 canonicalRequestLength = self.buildCanonicalRequest( hostAddress, hostLength, dateTimeAddress, canonicalRequestAddress )
+
+        I64 credentialScopeAddress = alloc( 256 )
+        I64 credentialScopeLength = self.buildCredentialScope( dateAddress, credentialScopeAddress )
+
+        I64 stringToSignAddress = alloc( 512 )
+        I64 stringToSignLength = self.buildStringToSign( dateTimeAddress, credentialScopeAddress, credentialScopeLength, canonicalRequestAddress, canonicalRequestLength, stringToSignAddress )
+
+        I64 signatureAddress = alloc( SHA256_DIGEST_SIZE )
+        self.computeSignature( dateAddress, stringToSignAddress, stringToSignLength, signatureAddress )
+
+        I64 signatureHexAddress = alloc( 64 )
+        self.toHexString( signatureAddress, SHA256_DIGEST_SIZE, signatureHexAddress )
+
+        self.payloadLength = self.assembleJsonPayload( hostAddress, hostLength, dateTimeAddress, dateAddress, credentialScopeAddress, credentialScopeLength, signatureHexAddress )
+
+        dealloc( signatureHexAddress )
+        dealloc( signatureAddress )
+        dealloc( stringToSignAddress )
+        dealloc( credentialScopeAddress )
+        dealloc( canonicalRequestAddress )
+        dealloc( dateAddress )
+        dealloc( dateTimeAddress )
+
+    protect function buildCanonicalRequest( self, I64 hostAddress, I64 hostLength, I64 dateTimeAddress, I64 outputAddress ) -> I64:
+
+        """
+        Build the AWS Sig V4 canonical request string.
+
+        Format:
+          GET\n
+          /\n
+          Action=kafka-cluster%3AConnect\n
+          host:<broker>\n
+          x-amz-date:<datetime>\n
+          \n
+          host;x-amz-date\n
+          <sha256 of empty string>
+
+        Parameters:
+            hostAddress (I64):
+                Address of host string bytes.
+            hostLength (I64):
+                Length of host string.
+            dateTimeAddress (I64):
+                Address of 16-byte datetime string (YYYYMMDDTHHMMSSZ).
+            outputAddress (I64):
+                Output buffer address.
+
+        Returns:
+            I64:
+                Canonical request length.
+
+        Complexity:
+            Time: O(hostLength + hash cost)
+            Space: O(1)
+        """
+
+        I64 writePos = 0
+
+        writePos = self.writeString( outputAddress, writePos, "GET" )
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writeByteAt( outputAddress, writePos, 47 )
+        writePos = writePos + 1
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writePos = self.writeString( outputAddress, writePos, "Action=kafka-cluster%3AConnect" )
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writePos = self.writeString( outputAddress, writePos, "host:" )
+        copyBytes( hostAddress, 0, outputAddress, writePos, hostLength )
+        writePos = writePos + hostLength
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writePos = self.writeString( outputAddress, writePos, "x-amz-date:" )
+        copyBytes( dateTimeAddress, 0, outputAddress, writePos, 16 )
+        writePos = writePos + 16
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        writePos = self.writeString( outputAddress, writePos, "host;x-amz-date" )
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        I64 emptyHashAddress = alloc( SHA256_DIGEST_SIZE )
+        sha256( outputAddress + writePos, 0, emptyHashAddress )
+
+        I64 emptyHashHexAddress = alloc( 64 )
+        self.toHexString( emptyHashAddress, SHA256_DIGEST_SIZE, emptyHashHexAddress )
+        copyBytes( emptyHashHexAddress, 0, outputAddress, writePos, 64 )
+        writePos = writePos + 64
+
+        dealloc( emptyHashHexAddress )
+        dealloc( emptyHashAddress )
+
+        return writePos
+
+    protect function buildCredentialScope( self, I64 dateAddress, I64 outputAddress ) -> I64:
+
+        """
+        Build the credential scope: <date>/<region>/kafka-cluster/aws4_request
+
+        Parameters:
+            dateAddress (I64):
+                Address of 8-byte date string (YYYYMMDD).
+            outputAddress (I64):
+                Output buffer address.
+
+        Returns:
+            I64:
+                Credential scope length.
+
+        Complexity:
+            Time: O(region length)
+            Space: O(1)
+        """
+
+        I64 writePos = 0
+        copyBytes( dateAddress, 0, outputAddress, writePos, 8 )
+        writePos = writePos + 8
+        writeByteAt( outputAddress, writePos, 47 )
+        writePos = writePos + 1
+
+        I64 regionAddress = stringToPtr( self.region )
+        I64 regionLength = stringLen( self.region )
+        copyBytes( regionAddress, 0, outputAddress, writePos, regionLength )
+        writePos = writePos + regionLength
+        writeByteAt( outputAddress, writePos, 47 )
+        writePos = writePos + 1
+
+        writePos = self.writeString( outputAddress, writePos, "kafka-cluster/aws4_request" )
+
+        return writePos
+
+    protect function buildStringToSign( self, I64 dateTimeAddress, I64 credentialScopeAddress, I64 credentialScopeLength, I64 canonicalRequestAddress, I64 canonicalRequestLength, I64 outputAddress ) -> I64:
+
+        """
+        Build the string to sign:
+          AWS4-HMAC-SHA256\n
+          <datetime>\n
+          <credential_scope>\n
+          <sha256_hex(canonical_request)>
+
+        Parameters:
+            dateTimeAddress (I64):
+                Address of datetime string.
+            credentialScopeAddress (I64):
+                Address of credential scope.
+            credentialScopeLength (I64):
+                Length of credential scope.
+            canonicalRequestAddress (I64):
+                Address of canonical request.
+            canonicalRequestLength (I64):
+                Length of canonical request.
+            outputAddress (I64):
+                Output buffer.
+
+        Returns:
+            I64:
+                String to sign length.
+
+        Complexity:
+            Time: O(canonicalRequestLength + SHA-256 cost)
+            Space: O(SHA256_DIGEST_SIZE)
+        """
+
+        I64 writePos = 0
+
+        writePos = self.writeString( outputAddress, writePos, "AWS4-HMAC-SHA256" )
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        copyBytes( dateTimeAddress, 0, outputAddress, writePos, 16 )
+        writePos = writePos + 16
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        copyBytes( credentialScopeAddress, 0, outputAddress, writePos, credentialScopeLength )
+        writePos = writePos + credentialScopeLength
+        writeByteAt( outputAddress, writePos, 10 )
+        writePos = writePos + 1
+
+        I64 canonicalHashAddress = alloc( SHA256_DIGEST_SIZE )
+        sha256( canonicalRequestAddress, canonicalRequestLength, canonicalHashAddress )
+        I64 canonicalHexAddress = alloc( 64 )
+        self.toHexString( canonicalHashAddress, SHA256_DIGEST_SIZE, canonicalHexAddress )
+        copyBytes( canonicalHexAddress, 0, outputAddress, writePos, 64 )
+        writePos = writePos + 64
+
+        dealloc( canonicalHexAddress )
+        dealloc( canonicalHashAddress )
+
+        return writePos
+
+    protect function computeSignature( self, I64 dateAddress, I64 stringToSignAddress, I64 stringToSignLength, I64 outputAddress ) -> Void:
+
+        """
+        Compute the AWS Sig V4 signature using the HMAC-SHA-256 chain:
+          kDate = HMAC("AWS4" + secret, date)
+          kRegion = HMAC(kDate, region)
+          kService = HMAC(kRegion, "kafka-cluster")
+          kSigning = HMAC(kService, "aws4_request")
+          signature = HMAC(kSigning, string_to_sign)
+
+        Parameters:
+            dateAddress (I64):
+                Address of 8-byte date string.
+            stringToSignAddress (I64):
+                Address of string to sign.
+            stringToSignLength (I64):
+                Length of string to sign.
+            outputAddress (I64):
+                Address of 32-byte output for signature.
+
+        Complexity:
+            Time: O(5 * HMAC-SHA-256 cost)
+            Space: O(secret key length + intermediaries)
+        """
+
+        I64 secretAddress = stringToPtr( self.secretAccessKey )
+        I64 secretLength = stringLen( self.secretAccessKey )
+
+        I64 prefixedKeyLength = 4 + secretLength
+        I64 prefixedKeyAddress = alloc( prefixedKeyLength )
+        writeByteAt( prefixedKeyAddress, 0, 65 )
+        writeByteAt( prefixedKeyAddress, 1, 87 )
+        writeByteAt( prefixedKeyAddress, 2, 83 )
+        writeByteAt( prefixedKeyAddress, 3, 52 )
+        copyBytes( secretAddress, 0, prefixedKeyAddress, 4, secretLength )
+
+        I64 kDateAddress = alloc( SHA256_DIGEST_SIZE )
+        hmacSha256( prefixedKeyAddress, prefixedKeyLength, dateAddress, 8, kDateAddress )
+        dealloc( prefixedKeyAddress )
+
+        I64 regionAddress = stringToPtr( self.region )
+        I64 regionLength = stringLen( self.region )
+        I64 kRegionAddress = alloc( SHA256_DIGEST_SIZE )
+        hmacSha256( kDateAddress, SHA256_DIGEST_SIZE, regionAddress, regionLength, kRegionAddress )
+        dealloc( kDateAddress )
+
+        I64 serviceNameAddress = alloc( 13 )
+        self.writeString( serviceNameAddress, 0, "kafka-cluster" )
+        I64 kServiceAddress = alloc( SHA256_DIGEST_SIZE )
+        hmacSha256( kRegionAddress, SHA256_DIGEST_SIZE, serviceNameAddress, 13, kServiceAddress )
+        dealloc( serviceNameAddress )
+        dealloc( kRegionAddress )
+
+        I64 requestSuffixAddress = alloc( 12 )
+        self.writeString( requestSuffixAddress, 0, "aws4_request" )
+        I64 kSigningAddress = alloc( SHA256_DIGEST_SIZE )
+        hmacSha256( kServiceAddress, SHA256_DIGEST_SIZE, requestSuffixAddress, 12, kSigningAddress )
+        dealloc( requestSuffixAddress )
+        dealloc( kServiceAddress )
+
+        hmacSha256( kSigningAddress, SHA256_DIGEST_SIZE, stringToSignAddress, stringToSignLength, outputAddress )
+        dealloc( kSigningAddress )
+
+    protect function assembleJsonPayload( self, I64 hostAddress, I64 hostLength, I64 dateTimeAddress, I64 dateAddress, I64 credentialScopeAddress, I64 credentialScopeLength, I64 signatureHexAddress ) -> I64:
+
+        """
+        Assemble the final JSON authentication payload.
+
+        Parameters:
+            hostAddress (I64):
+                Broker host bytes.
+            hostLength (I64):
+                Broker host length.
+            dateTimeAddress (I64):
+                ISO 8601 timestamp bytes.
+            dateAddress (I64):
+                Date string bytes (YYYYMMDD).
+            credentialScopeAddress (I64):
+                Credential scope bytes.
+            credentialScopeLength (I64):
+                Credential scope length.
+            signatureHexAddress (I64):
+                Hex-encoded signature (64 bytes).
+
+        Returns:
+            I64:
+                Payload length.
+
+        Complexity:
+            Time: O(total field lengths)
+            Space: O(1) (writes into pre-allocated payloadAddress)
+        """
+
+        I64 writePos = 0
+
+        writePos = self.writeString( self.payloadAddress, writePos, "{\"version\":\"2020_10_22\"," )
+        writePos = self.writeString( self.payloadAddress, writePos, "\"host\":\"" )
+        copyBytes( hostAddress, 0, self.payloadAddress, writePos, hostLength )
+        writePos = writePos + hostLength
+        writePos = self.writeString( self.payloadAddress, writePos, "\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"user-agent\":\"uranite-kafka/1.0\"," )
+        writePos = self.writeString( self.payloadAddress, writePos, "\"action\":\"kafka-cluster:Connect\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-credential\":\"" )
+        I64 accessKeyAddress = stringToPtr( self.accessKeyId )
+        I64 accessKeyLength = stringLen( self.accessKeyId )
+        copyBytes( accessKeyAddress, 0, self.payloadAddress, writePos, accessKeyLength )
+        writePos = writePos + accessKeyLength
+        writeByteAt( self.payloadAddress, writePos, 47 )
+        writePos = writePos + 1
+        copyBytes( credentialScopeAddress, 0, self.payloadAddress, writePos, credentialScopeLength )
+        writePos = writePos + credentialScopeLength
+        writePos = self.writeString( self.payloadAddress, writePos, "\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-algorithm\":\"AWS4-HMAC-SHA256\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-date\":\"" )
+        copyBytes( dateTimeAddress, 0, self.payloadAddress, writePos, 16 )
+        writePos = writePos + 16
+        writePos = self.writeString( self.payloadAddress, writePos, "\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-signedheaders\":\"host\"," )
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-expires\":\"900\"," )
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"x-amz-signature\":\"" )
+        copyBytes( signatureHexAddress, 0, self.payloadAddress, writePos, 64 )
+        writePos = writePos + 64
+
+        I64 tokenAddress = stringToPtr( self.sessionToken )
+        I64 tokenLength = stringLen( self.sessionToken )
+        if tokenLength > 0:
+            writePos = self.writeString( self.payloadAddress, writePos, "\",\"x-amz-security-token\":\"" )
+            copyBytes( tokenAddress, 0, self.payloadAddress, writePos, tokenLength )
+            writePos = writePos + tokenLength
+
+        writePos = self.writeString( self.payloadAddress, writePos, "\"}" )
+
+        return writePos
+
+    protect function formatTimestamp( self, I64 epochSeconds, I64 dateTimeOutput, I64 dateOutput ) -> Void:
+
+        """
+        Convert epoch seconds to ISO 8601 timestamp (YYYYMMDDTHHMMSSZ)
+        and date string (YYYYMMDD). Simplified calculation assuming
+        no leap second handling.
+
+        Parameters:
+            epochSeconds (I64):
+                Unix epoch seconds.
+            dateTimeOutput (I64):
+                Address of 16-byte output for YYYYMMDDTHHMMSSZ.
+            dateOutput (I64):
+                Address of 8-byte output for YYYYMMDD.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 days = epochSeconds / 86400
+        I64 remainingSeconds = epochSeconds % 86400
+        I64 hours = remainingSeconds / 3600
+        I64 minutes = ( remainingSeconds % 3600 ) / 60
+        I64 seconds = remainingSeconds % 60
+
+        I64 year = 1970
+        I64 daysRemaining = days
+        I64 daysInYear = 365
+
+        I64 continueLoop = 1
+        while continueLoop == 1:
+            if ( year % 4 == 0 and year % 100 != 0 ) or year % 400 == 0:
+                daysInYear = 366
+            else:
+                daysInYear = 365
+
+            if daysRemaining < daysInYear:
+                continueLoop = 0
+            else:
+                daysRemaining = daysRemaining - daysInYear
+                year = year + 1
+
+        I64 month = 1
+        I64 monthDays = self.daysInMonth( month, year )
+        while daysRemaining >= monthDays:
+            daysRemaining = daysRemaining - monthDays
+            month = month + 1
+            monthDays = self.daysInMonth( month, year )
+        I64 day = daysRemaining + 1
+
+        self.writeDecimal4( dateTimeOutput, 0, year )
+        self.writeDecimal2( dateTimeOutput, 4, month )
+        self.writeDecimal2( dateTimeOutput, 6, day )
+        writeByteAt( dateTimeOutput, 8, 84 )
+        self.writeDecimal2( dateTimeOutput, 9, hours )
+        self.writeDecimal2( dateTimeOutput, 11, minutes )
+        self.writeDecimal2( dateTimeOutput, 13, seconds )
+        writeByteAt( dateTimeOutput, 15, 90 )
+
+        copyBytes( dateTimeOutput, 0, dateOutput, 0, 8 )
+
+    protect function daysInMonth( self, I64 month, I64 year ) -> I64:
+
+        """
+        Return the number of days in the given month/year.
+
+        Parameters:
+            month (I64):
+                Month (1-12).
+            year (I64):
+                Year.
+
+        Returns:
+            I64:
+                Days in month.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if month == 2:
+            if ( year % 4 == 0 and year % 100 != 0 ) or year % 400 == 0:
+                return 29
+            return 28
+        if month == 4 or month == 6 or month == 9 or month == 11:
+            return 30
+        return 31
+
+    protect function writeDecimal2( self, I64 bufferAddress, I64 offset, I64 value ) -> Void:
+
+        """
+        Write a 2-digit decimal value at the given offset.
+
+        Parameters:
+            bufferAddress (I64):
+                Output buffer.
+            offset (I64):
+                Write offset.
+            value (I64):
+                Value (0-99).
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        writeByteAt( bufferAddress, offset, ( value / 10 ) + 48 )
+        writeByteAt( bufferAddress, offset + 1, ( value % 10 ) + 48 )
+
+    protect function writeDecimal4( self, I64 bufferAddress, I64 offset, I64 value ) -> Void:
+
+        """
+        Write a 4-digit decimal value at the given offset.
+
+        Parameters:
+            bufferAddress (I64):
+                Output buffer.
+            offset (I64):
+                Write offset.
+            value (I64):
+                Value (0-9999).
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        writeByteAt( bufferAddress, offset, ( value / 1000 ) + 48 )
+        writeByteAt( bufferAddress, offset + 1, ( ( value / 100 ) % 10 ) + 48 )
+        writeByteAt( bufferAddress, offset + 2, ( ( value / 10 ) % 10 ) + 48 )
+        writeByteAt( bufferAddress, offset + 3, ( value % 10 ) + 48 )
+
+    protect function toHexString( self, I64 inputAddress, I64 inputLength, I64 outputAddress ) -> Void:
+
+        """
+        Convert binary data to lowercase hex string.
+
+        Parameters:
+            inputAddress (I64):
+                Address of binary data.
+            inputLength (I64):
+                Length of binary data.
+            outputAddress (I64):
+                Address of output buffer (2 * inputLength bytes).
+
+        Complexity:
+            Time: O(inputLength)
+            Space: O(1)
+        """
+
+        I64 byteIndex = 0
+        while byteIndex < inputLength:
+            I64 byteValue = readByteAt( inputAddress, byteIndex )
+            I64 highNibble = ( byteValue >> 4 ) & 15
+            I64 lowNibble = byteValue & 15
+
+            if highNibble < 10:
+                writeByteAt( outputAddress, byteIndex * 2, highNibble + 48 )
+            else:
+                writeByteAt( outputAddress, byteIndex * 2, highNibble - 10 + 97 )
+
+            if lowNibble < 10:
+                writeByteAt( outputAddress, byteIndex * 2 + 1, lowNibble + 48 )
+            else:
+                writeByteAt( outputAddress, byteIndex * 2 + 1, lowNibble - 10 + 97 )
+
+            byteIndex = byteIndex + 1
+
+    protect function writeString( self, I64 bufferAddress, I64 offset, String content ) -> I64:
+
+        """
+        Write a string's bytes to a buffer at the given offset.
+
+        Parameters:
+            bufferAddress (I64):
+                Destination buffer.
+            offset (I64):
+                Write offset.
+            content (String):
+                String to write.
+
+        Returns:
+            I64:
+                New offset after the written string.
+
+        Complexity:
+            Time: O(string length)
+            Space: O(1)
+        """
+
+        I64 contentAddress = stringToPtr( content )
+        I64 contentLength = stringLen( content )
+        copyBytes( contentAddress, 0, bufferAddress, offset, contentLength )
+        return offset + contentLength
+
+    protect function getCurrentTimestamp( self ) -> I64:
+
+        """
+        Get the current UTC timestamp in seconds via clock_gettime syscall.
+
+        Returns:
+            I64:
+                Epoch seconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 timespecAddress = alloc( 16 )
+        I64 clockResult = 0
+        asm volatile "mov $$228, %rax; xor %rdi, %rdi; mov $1, %rsi; syscall; mov %rax, $0" : output( "=r" clockResult ) : input( "r" timespecAddress ) : clobber( "rax", "rdi", "rsi", "rcx", "r11" )
+
+        I64 seconds = 0
+        asm volatile "movq ($1), $0" : output( "=r" seconds ) : input( "r" timespecAddress ) :
+        dealloc( timespecAddress )
+        return seconds
+
+export {
+    MskIamMechanism,
+    MSK_STATE_INITIAL, MSK_STATE_SENT, MSK_STATE_COMPLETE
+}

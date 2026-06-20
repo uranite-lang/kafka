@@ -1,0 +1,409 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/client.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka client manages a pool of broker connections and provides
+# request routing based on cluster metadata. Handles bootstrap,
+# metadata refresh, leader discovery, and least-loaded broker selection.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.client
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.encoding.binary import copyBytes
+from connection import BrokerConnection, STATE_READY, STATE_DISCONNECTED, SECURITY_PLAINTEXT
+from cluster import ClusterMetadata
+from structs import BrokerMetadata, PartitionMetadata, parseIpv4String
+from protocol.api import API_METADATA
+from protocol.header import writeRequestHeader, readResponseHeader
+from protocol.metadata import MetadataRequest, MetadataResponse, BrokerInfo, TopicInfo, PartitionInfo
+from sasl.mechanism import SaslMechanism
+
+const I64 MAX_CONNECTIONS = 64
+const I64 METADATA_REFRESH_BACKOFF_MS = 100
+const I64 METADATA_MAX_AGE_MS = 300000
+
+public class KafkaClient:
+
+    """
+    Kafka client managing broker connections and cluster metadata.
+    Provides connection pooling, automatic metadata refresh, and
+    request routing to partition leaders.
+    """
+
+    protect Spinlock clientLock
+    protect ClusterMetadata clusterMetadata
+    protect I64 connectionCount
+    protect I64 connectionsAddress
+    protect String clientId
+    protect I64 lastMetadataRefreshMs
+    protect I64 metadataMaxAgeMs
+    protect Boolean useSasl
+    protect ?SaslMechanism saslMechanism
+
+    public function KafkaClient( self, String clientId ) -> Void:
+
+        """
+        Parameters:
+            clientId (String):
+                Client identifier sent in all request headers.
+        """
+
+        self.clientLock = new Spinlock()
+        self.clusterMetadata = new ClusterMetadata()
+        self.connectionCount = 0
+        self.connectionsAddress = alloc( MAX_CONNECTIONS * 8 )
+        self.clientId = clientId
+        self.lastMetadataRefreshMs = 0
+        self.metadataMaxAgeMs = METADATA_MAX_AGE_MS
+        self.useSasl = False
+        self.saslMechanism = None
+
+    public function setSaslMechanism( self, SaslMechanism mechanism ) -> Void:
+
+        """
+        Configure SASL authentication for new connections.
+
+        Parameters:
+            mechanism (SaslMechanism):
+                The SASL mechanism to use.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.useSasl = True
+        self.saslMechanism = mechanism
+
+    public function bootstrap( self, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Boolean:
+
+        """
+        Connect to a bootstrap broker and fetch initial metadata.
+
+        Parameters:
+            bootstrapIpAddress (I64):
+                IPv4 address of a bootstrap broker as packed 32-bit integer.
+            bootstrapPort (I64):
+                Port of the bootstrap broker.
+
+        Returns:
+            Boolean:
+                True if bootstrap succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(b + t) where b=brokers, t=topics in metadata
+        """
+
+        BrokerConnection connection = new BrokerConnection( bootstrapIpAddress, bootstrapPort, -1, self.clientId, SECURITY_PLAINTEXT )
+        Boolean connected = connection.connect()
+        if not connected:
+            return False
+
+        Boolean versionOk = connection.negotiateApiVersions()
+        if not versionOk:
+            connection.destroy()
+            return False
+
+        if self.useSasl:
+            Boolean authOk = connection.authenticateSasl( self.saslMechanism )
+            if not authOk:
+                connection.destroy()
+                return False
+
+        self.addConnection( connection )
+
+        Boolean metadataOk = self.refreshMetadata( connection )
+        return metadataOk
+
+    public function refreshMetadata( self, BrokerConnection connection ) -> Boolean:
+
+        """
+        Fetch cluster metadata via the given connection and update
+        the cluster cache.
+
+        Parameters:
+            connection (BrokerConnection):
+                Connection to use for the metadata request.
+
+        Returns:
+            Boolean:
+                True if metadata was successfully refreshed.
+
+        Complexity:
+            Time: O(network + b + t*p) where b=brokers, t=topics, p=partitions
+            Space: O(b + t*p)
+        """
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        MetadataRequest metadataRequest = new MetadataRequest( 1 )
+        metadataRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_METADATA, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        MetadataResponse metadataResponse = new MetadataResponse()
+        metadataResponse.decode( responseBuffer, 1 )
+        responseBuffer.destroy()
+
+        I64 brokerCount = metadataResponse.brokerCount
+        I64 brokersArrayAddress = alloc( brokerCount * 8 )
+        I64 brokerIndex = 0
+        while brokerIndex < brokerCount:
+            I64 brokerInfoSlotAddress = metadataResponse.brokersAddress + brokerIndex * 8
+            I64 brokerInfoRawPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" brokerInfoRawPtr ) : input( "r" brokerInfoSlotAddress ) : clobber()
+            ?BrokerInfo brokerInfoRef = None
+            asm volatile "movq $1, $0" : output( "=r" brokerInfoRef ) : input( "r" brokerInfoRawPtr ) : clobber()
+            I64 brokerIpAddress = parseIpv4String( brokerInfoRef.host )
+            BrokerMetadata broker = new BrokerMetadata(
+                brokerInfoRef.nodeId,
+                brokerIpAddress,
+                brokerInfoRef.port,
+                None
+            )
+            I64 brokerPtr = addressof broker
+            I64 brokerSlot = brokersArrayAddress + brokerIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" brokerSlot, "r" brokerPtr ) : clobber( "memory" )
+            brokerIndex = brokerIndex + 1
+
+        self.clusterMetadata.updateBrokers( brokerCount, brokersArrayAddress )
+        self.clusterMetadata.updateController( metadataResponse.controllerId )
+        dealloc( brokersArrayAddress )
+
+        I64 topicIndex = 0
+        while topicIndex < metadataResponse.topicCount:
+            I64 topicInfoSlotAddress = metadataResponse.topicsAddress + topicIndex * 8
+            I64 topicInfoRawPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicInfoRawPtr ) : input( "r" topicInfoSlotAddress ) : clobber()
+            ?TopicInfo topicInfoRef = None
+            asm volatile "movq $1, $0" : output( "=r" topicInfoRef ) : input( "r" topicInfoRawPtr ) : clobber()
+            String topicName = topicInfoRef.topicName
+            I64 partitionCount = topicInfoRef.partitionCount
+
+            I64 partitionsAddress = alloc( partitionCount * 8 )
+            I64 partIndex = 0
+            while partIndex < partitionCount:
+                I64 partInfoSlotAddress = topicInfoRef.partitionsAddress + partIndex * 8
+                I64 partInfoRawPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" partInfoRawPtr ) : input( "r" partInfoSlotAddress ) : clobber()
+                ?PartitionInfo partInfoRef = None
+                asm volatile "movq $1, $0" : output( "=r" partInfoRef ) : input( "r" partInfoRawPtr ) : clobber()
+                PartitionMetadata partition = new PartitionMetadata(
+                    partInfoRef.partitionIndex,
+                    partInfoRef.leaderId
+                )
+                I64 partPtr = addressof partition
+                I64 partSlot = partitionsAddress + partIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partPtr ) : clobber( "memory" )
+                partIndex = partIndex + 1
+
+            self.clusterMetadata.setTopicPartitions( topicName, partitionCount, partitionsAddress )
+            dealloc( partitionsAddress )
+            topicIndex = topicIndex + 1
+
+        return True
+
+    public function connectionForBroker( self, I64 nodeId ) -> ?BrokerConnection:
+
+        """
+        Get or create a connection to a specific broker by node ID.
+
+        Parameters:
+            nodeId (I64):
+                Target broker node ID.
+
+        Returns:
+            ?BrokerConnection:
+                Connection to the broker, or None if not available.
+
+        Complexity:
+            Time: O(c) where c is connectionCount
+            Space: O(1)
+        """
+
+        self.clientLock.acquire()
+        I64 connectionIndex = 0
+        while connectionIndex < self.connectionCount:
+            I64 connSlot = self.connectionsAddress + connectionIndex * 8
+            I64 connPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" connPtr ) : input( "r" connSlot ) : clobber()
+            ?BrokerConnection connection = None
+            asm volatile "movq $1, $0" : output( "=r" connection ) : input( "r" connPtr ) : clobber()
+            if connection.nodeId == nodeId and connection.isReady():
+                self.clientLock.release()
+                return connection
+            connectionIndex = connectionIndex + 1
+        self.clientLock.release()
+
+        I64 brokerIndex = self.clusterMetadata.findBrokerById( nodeId )
+        if brokerIndex < 0:
+            return None
+
+        BrokerMetadata broker = self.clusterMetadata.getBroker( brokerIndex )
+        BrokerConnection newConnection = new BrokerConnection( broker.ipAddress, broker.port, nodeId, self.clientId, SECURITY_PLAINTEXT )
+        Boolean connected = newConnection.connect()
+        if not connected:
+            newConnection.destroy()
+            return None
+
+        Boolean versionOk = newConnection.negotiateApiVersions()
+        if not versionOk:
+            newConnection.destroy()
+            return None
+
+        if self.useSasl:
+            Boolean authOk = newConnection.authenticateSasl( self.saslMechanism )
+            if not authOk:
+                newConnection.destroy()
+                return None
+
+        self.addConnection( newConnection )
+        return newConnection
+
+    public function connectionForPartition( self, String topicName, I64 partitionIndex ) -> ?BrokerConnection:
+
+        """
+        Get a connection to the leader broker for a topic-partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            ?BrokerConnection:
+                Connection to the partition leader, or None.
+
+        Complexity:
+            Time: O(c + t) where c=connections, t=topics in metadata
+            Space: O(1)
+        """
+
+        I64 leaderId = self.clusterMetadata.leaderForPartition( topicName, partitionIndex )
+        if leaderId < 0:
+            return None
+        return self.connectionForBroker( leaderId )
+
+    public function leastLoadedConnection( self ) -> ?BrokerConnection:
+
+        """
+        Return any ready connection. Used for metadata and coordinator
+        requests that can go to any broker.
+
+        Returns:
+            ?BrokerConnection:
+                A ready connection, or None if none available.
+
+        Complexity:
+            Time: O(c) where c is connectionCount
+            Space: O(1)
+        """
+
+        self.clientLock.acquire()
+        I64 connectionIndex = 0
+        while connectionIndex < self.connectionCount:
+            I64 connSlot = self.connectionsAddress + connectionIndex * 8
+            I64 connPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" connPtr ) : input( "r" connSlot ) : clobber()
+            ?BrokerConnection connection = None
+            asm volatile "movq $1, $0" : output( "=r" connection ) : input( "r" connPtr ) : clobber()
+            if connection.isReady():
+                self.clientLock.release()
+                return connection
+            connectionIndex = connectionIndex + 1
+        self.clientLock.release()
+        return None
+
+    public function getClusterMetadata( self ) -> ClusterMetadata:
+
+        """
+        Returns:
+            ClusterMetadata:
+                The current cluster metadata cache.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.clusterMetadata
+
+    protect function addConnection( self, BrokerConnection connection ) -> Void:
+
+        """
+        Add a connection to the pool.
+
+        Parameters:
+            connection (BrokerConnection):
+                The connection to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.clientLock.acquire()
+        if self.connectionCount < MAX_CONNECTIONS:
+            I64 connPtr = addressof connection
+            I64 slot = self.connectionsAddress + self.connectionCount * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" connPtr ) : clobber( "memory" )
+            self.connectionCount = self.connectionCount + 1
+        self.clientLock.release()
+
+    public function close( self ) -> Void:
+
+        """
+        Close all connections and release resources.
+
+        Complexity:
+            Time: O(c) where c is connectionCount
+            Space: O(1)
+        """
+
+        self.clientLock.acquire()
+        I64 connectionIndex = 0
+        while connectionIndex < self.connectionCount:
+            I64 connSlot = self.connectionsAddress + connectionIndex * 8
+            I64 connPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" connPtr ) : input( "r" connSlot ) : clobber()
+            ?BrokerConnection connection = None
+            asm volatile "movq $1, $0" : output( "=r" connection ) : input( "r" connPtr ) : clobber()
+            connection.destroy()
+            connectionIndex = connectionIndex + 1
+        dealloc( self.connectionsAddress )
+        self.connectionsAddress = 0
+        self.connectionCount = 0
+        self.clientLock.release()
+
+        self.clusterMetadata.destroy()
+
+export {
+    KafkaClient
+}

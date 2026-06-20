@@ -1,0 +1,42 @@
+package testing
+
+from protocol.api import {
+    API_PRODUCE, API_FETCH, API_LIST_OFFSETS, API_METADATA,
+    API_OFFSET_COMMIT, API_OFFSET_FETCH, API_FIND_COORDINATOR,
+    API_JOIN_GROUP, API_HEARTBEAT, API_LEAVE_GROUP, API_SYNC_GROUP,
+    API_SASL_HANDSHAKE, API_API_VERSIONS, API_SASL_AUTHENTICATE,
+    API_CREATE_TOPICS, API_DELETE_TOPICS, API_INIT_PRODUCER_ID,
+    API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_DESCRIBE_CONFIGS,
+    API_ALTER_CONFIGS
+}
+from uranite.testing.assertions import assertEqualI64
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Protocol API Keys Tests ===" )
+
+    assertEqualI64( 0, API_PRODUCE, "API_PRODUCE = 0" )
+    assertEqualI64( 1, API_FETCH, "API_FETCH = 1" )
+    assertEqualI64( 2, API_LIST_OFFSETS, "API_LIST_OFFSETS = 2" )
+    assertEqualI64( 3, API_METADATA, "API_METADATA = 3" )
+    assertEqualI64( 8, API_OFFSET_COMMIT, "API_OFFSET_COMMIT = 8" )
+    assertEqualI64( 9, API_OFFSET_FETCH, "API_OFFSET_FETCH = 9" )
+    assertEqualI64( 10, API_FIND_COORDINATOR, "API_FIND_COORDINATOR = 10" )
+    assertEqualI64( 11, API_JOIN_GROUP, "API_JOIN_GROUP = 11" )
+    assertEqualI64( 12, API_HEARTBEAT, "API_HEARTBEAT = 12" )
+    assertEqualI64( 13, API_LEAVE_GROUP, "API_LEAVE_GROUP = 13" )
+    assertEqualI64( 14, API_SYNC_GROUP, "API_SYNC_GROUP = 14" )
+    assertEqualI64( 17, API_SASL_HANDSHAKE, "API_SASL_HANDSHAKE = 17" )
+    assertEqualI64( 18, API_API_VERSIONS, "API_API_VERSIONS = 18" )
+    assertEqualI64( 19, API_CREATE_TOPICS, "API_CREATE_TOPICS = 19" )
+    assertEqualI64( 20, API_DELETE_TOPICS, "API_DELETE_TOPICS = 20" )
+    assertEqualI64( 22, API_INIT_PRODUCER_ID, "API_INIT_PRODUCER_ID = 22" )
+    assertEqualI64( 24, API_ADD_PARTITIONS_TO_TXN, "API_ADD_PARTITIONS_TO_TXN = 24" )
+    assertEqualI64( 26, API_END_TXN, "API_END_TXN = 26" )
+    assertEqualI64( 32, API_DESCRIBE_CONFIGS, "API_DESCRIBE_CONFIGS = 32" )
+    assertEqualI64( 33, API_ALTER_CONFIGS, "API_ALTER_CONFIGS = 33" )
+    assertEqualI64( 36, API_SASL_AUTHENTICATE, "API_SASL_AUTHENTICATE = 36" )
+    putsln( "all API keys correct" )
+
+    putsln( "=== All Kafka Protocol API Keys Tests Passed ===" )
+    return 0

@@ -1,0 +1,203 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/compressor.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Record compression dispatch. Routes compress/decompress operations
+# to the appropriate codec based on the Kafka compression type attribute.
+#
+# Compression types (from RecordBatch attributes bits 0-2):
+#   0 = none (passthrough)
+#   1 = gzip
+#   2 = snappy (Xerial framing for Kafka)
+#   3 = lz4 (LZ4 frame format)
+#   4 = zstd (Zstandard frame format)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.compressor
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.binary import copyBytes
+from uranite.compression.gzip import gzipCompress, gzipDecompress
+from uranite.compression.snappy import snappyXerialCompress, snappyXerialDecompress, snappyMaxCompressedLength
+from uranite.compression.lz4 import lz4FrameCompress, lz4FrameDecompress, lz4MaxCompressedSize
+from uranite.compression.zstd import zstdCompress, zstdDecompress, zstdMaxCompressedSize
+
+const I64 COMPRESSION_NONE = 0
+const I64 COMPRESSION_GZIP = 1
+const I64 COMPRESSION_SNAPPY = 2
+const I64 COMPRESSION_LZ4 = 3
+const I64 COMPRESSION_ZSTD = 4
+
+public function compressRecords( I64 codec, I64 inputAddress, I64 inputLength, BinaryBuffer outputBuffer ) -> I64:
+
+    """
+    Compress record data using the specified codec. Writes compressed
+    bytes into the output buffer and returns the compressed length.
+
+    Parameters:
+        codec (I64):
+            Compression type constant (0-4).
+        inputAddress (I64):
+            Base address of the uncompressed record data.
+        inputLength (I64):
+            Length of the uncompressed data in bytes.
+        outputBuffer (BinaryBuffer):
+            Target buffer for compressed output.
+
+    Returns:
+        I64:
+            Compressed data length in bytes, or -1 on failure.
+
+    Complexity:
+        Time: O(n), codec-dependent constant factor
+        Space: O(n) for temporary compression buffer
+    """
+
+    if codec == COMPRESSION_NONE:
+        outputBuffer.putBytes( inputAddress, inputLength )
+        return inputLength
+
+    if codec == COMPRESSION_GZIP:
+        I64 gzipCapacity = inputLength + inputLength / 6 + 32
+        I64 gzipBuffer = alloc( gzipCapacity )
+        I64 gzipSize = gzipCompress( inputAddress, inputLength, gzipBuffer, gzipCapacity )
+        if gzipSize < 0:
+            dealloc( gzipBuffer )
+            return -1
+        outputBuffer.putBytes( gzipBuffer, gzipSize )
+        dealloc( gzipBuffer )
+        return gzipSize
+
+    if codec == COMPRESSION_SNAPPY:
+        I64 snappyCapacity = snappyMaxCompressedLength( inputLength ) + 32
+        I64 snappyBuffer = alloc( snappyCapacity )
+        I64 snappySize = snappyXerialCompress( inputAddress, inputLength, snappyBuffer, snappyCapacity )
+        if snappySize < 0:
+            dealloc( snappyBuffer )
+            return -1
+        outputBuffer.putBytes( snappyBuffer, snappySize )
+        dealloc( snappyBuffer )
+        return snappySize
+
+    if codec == COMPRESSION_LZ4:
+        I64 lz4Capacity = lz4MaxCompressedSize( inputLength ) + 32
+        I64 lz4Buffer = alloc( lz4Capacity )
+        I64 lz4Size = lz4FrameCompress( inputAddress, inputLength, lz4Buffer, lz4Capacity )
+        if lz4Size < 0:
+            dealloc( lz4Buffer )
+            return -1
+        outputBuffer.putBytes( lz4Buffer, lz4Size )
+        dealloc( lz4Buffer )
+        return lz4Size
+
+    if codec == COMPRESSION_ZSTD:
+        I64 zstdCapacity = zstdMaxCompressedSize( inputLength )
+        I64 zstdBuffer = alloc( zstdCapacity )
+        I64 zstdSize = zstdCompress( inputAddress, inputLength, zstdBuffer, zstdCapacity )
+        if zstdSize < 0:
+            dealloc( zstdBuffer )
+            return -1
+        outputBuffer.putBytes( zstdBuffer, zstdSize )
+        dealloc( zstdBuffer )
+        return zstdSize
+
+    return -1
+
+public function decompressRecords( I64 codec, I64 inputAddress, I64 inputLength, I64 outputAddress, I64 outputCapacity ) -> I64:
+
+    """
+    Decompress record data using the specified codec.
+
+    Parameters:
+        codec (I64):
+            Compression type constant (0-4).
+        inputAddress (I64):
+            Base address of the compressed data.
+        inputLength (I64):
+            Length of the compressed data in bytes.
+        outputAddress (I64):
+            Base address of the output buffer.
+        outputCapacity (I64):
+            Maximum byte capacity of the output buffer.
+
+    Returns:
+        I64:
+            Decompressed data length in bytes, or -1 on failure.
+
+    Complexity:
+        Time: O(n), codec-dependent constant factor
+        Space: O(1) beyond output buffer
+    """
+
+    if codec == COMPRESSION_NONE:
+        I64 copyLength = inputLength
+        if copyLength > outputCapacity:
+            copyLength = outputCapacity
+        copyBytes( inputAddress, 0, outputAddress, 0, copyLength )
+        return copyLength
+
+    if codec == COMPRESSION_GZIP:
+        return gzipDecompress( inputAddress, inputLength, outputAddress, outputCapacity )
+
+    if codec == COMPRESSION_SNAPPY:
+        return snappyXerialDecompress( inputAddress, inputLength, outputAddress, outputCapacity )
+
+    if codec == COMPRESSION_LZ4:
+        return lz4FrameDecompress( inputAddress, inputLength, outputAddress, outputCapacity )
+
+    if codec == COMPRESSION_ZSTD:
+        return zstdDecompress( inputAddress, inputLength, outputAddress, outputCapacity )
+
+    return -1
+
+public function compressionName( I64 codec ) -> String:
+
+    """
+    Return the human-readable name for a compression type.
+
+    Parameters:
+        codec (I64):
+            Compression type constant (0-4).
+
+    Returns:
+        String:
+            Name of the compression codec.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    if codec == COMPRESSION_NONE:
+        return "none"
+    if codec == COMPRESSION_GZIP:
+        return "gzip"
+    if codec == COMPRESSION_SNAPPY:
+        return "snappy"
+    if codec == COMPRESSION_LZ4:
+        return "lz4"
+    if codec == COMPRESSION_ZSTD:
+        return "zstd"
+    return "unknown"
+
+export {
+    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
+    COMPRESSION_LZ4, COMPRESSION_ZSTD,
+    compressRecords,
+    decompressRecords,
+    compressionName
+}

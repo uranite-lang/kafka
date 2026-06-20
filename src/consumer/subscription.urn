@@ -1,0 +1,717 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/consumer/subscription.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Subscription state tracks which topics and partitions a consumer is
+# interested in. Maintains topic subscriptions, assigned partitions,
+# committed offsets, and partition positions. Supports both topic-level
+# subscription (dynamic assignment via coordinator) and manual partition
+# assignment.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.consumer.subscription
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.functions.builtin import ptrToString
+from uranite.encoding.binary import copyBytes
+
+const I64 SUBSCRIPTION_NONE = 0
+const I64 SUBSCRIPTION_TOPICS = 1
+const I64 SUBSCRIPTION_PARTITIONS = 2
+const I64 SUBSCRIPTION_PATTERN = 3
+
+const I64 MAX_SUBSCRIBED_TOPICS = 64
+const I64 MAX_ASSIGNED_PARTITIONS = 256
+
+const I64 OFFSET_RESET_EARLIEST = -2
+const I64 OFFSET_RESET_LATEST = -1
+const I64 OFFSET_RESET_NONE = 0
+
+public class TopicPartitionState:
+
+    """
+    Per-partition state tracking: current position, committed offset,
+    reset strategy, and pause status.
+    """
+
+    public String topicName
+    public I64 partitionIndex
+    public I64 position
+    public I64 committedOffset
+    public I64 highWatermark
+    public I64 lastStableOffset
+    public I64 logStartOffset
+    public Boolean paused
+    public Boolean needsPositionReset
+    public I64 resetStrategy
+
+    public function TopicPartitionState( self, String topicName, I64 partitionIndex ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+        """
+
+        self.topicName = topicName
+        self.partitionIndex = partitionIndex
+        self.position = -1
+        self.committedOffset = -1
+        self.highWatermark = -1
+        self.lastStableOffset = -1
+        self.logStartOffset = -1
+        self.paused = False
+        self.needsPositionReset = True
+        self.resetStrategy = OFFSET_RESET_LATEST
+
+    public function hasValidPosition( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if position is set and no reset is pending.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.position >= 0 and not self.needsPositionReset
+
+    public function seekTo( self, I64 offset ) -> Void:
+
+        """
+        Seek to an explicit offset.
+
+        Parameters:
+            offset (I64):
+                Target offset.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.position = offset
+        self.needsPositionReset = False
+
+    public function requestReset( self, I64 strategy ) -> Void:
+
+        """
+        Request a position reset using the specified strategy.
+
+        Parameters:
+            strategy (I64):
+                Reset strategy constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.needsPositionReset = True
+        self.resetStrategy = strategy
+
+public class SubscriptionState:
+
+    """
+    Tracks all consumer subscription and assignment state. Thread-safe
+    via Spinlock. Supports topic subscription (coordinator assigns
+    partitions) and manual partition assignment.
+    """
+
+    protect Spinlock subscriptionLock
+    protect I64 subscriptionType
+    protect I64 subscribedTopicCount
+    protect I64 subscribedTopicsAddress
+    protect I64 assignedPartitionCount
+    protect I64 assignedPartitionsAddress
+    protect I64 defaultResetStrategy
+    protect I64 generationId
+    protect String groupId
+    protect String memberId
+    protect Boolean needsPartitionAssignment
+    protect Boolean needsOffsetFetch
+
+    public function SubscriptionState( self, I64 defaultResetStrategy ) -> Void:
+
+        """
+        Parameters:
+            defaultResetStrategy (I64):
+                Default offset reset strategy for new partitions.
+        """
+
+        self.subscriptionLock = new Spinlock()
+        self.subscriptionType = SUBSCRIPTION_NONE
+        self.subscribedTopicCount = 0
+        self.subscribedTopicsAddress = alloc( MAX_SUBSCRIBED_TOPICS * 8 )
+        self.assignedPartitionCount = 0
+        self.assignedPartitionsAddress = alloc( MAX_ASSIGNED_PARTITIONS * 8 )
+        self.defaultResetStrategy = defaultResetStrategy
+        self.generationId = -1
+        self.groupId = ""
+        self.memberId = ""
+        self.needsPartitionAssignment = False
+        self.needsOffsetFetch = False
+
+    public function subscribe( self, String topicName ) -> Boolean:
+
+        """
+        Add a topic to the subscription set. Only valid when using
+        topic-level subscription.
+
+        Parameters:
+            topicName (String):
+                Topic to subscribe to.
+
+        Returns:
+            Boolean:
+                True if the topic was added.
+
+        Complexity:
+            Time: O(t) where t is subscribedTopicCount
+            Space: O(1)
+        """
+
+        self.subscriptionLock.acquire()
+
+        if self.subscriptionType == SUBSCRIPTION_PARTITIONS:
+            self.subscriptionLock.release()
+            return False
+
+        self.subscriptionType = SUBSCRIPTION_TOPICS
+
+        I64 topicIndex = 0
+        while topicIndex < self.subscribedTopicCount:
+            I64 topicSlot = self.subscribedTopicsAddress + topicIndex * 8
+            I64 existingPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" existingPtr ) : input( "r" topicSlot ) : clobber()
+            String existingTopic = ptrToString( existingPtr )
+            if self.stringsEqual( existingTopic, topicName ):
+                self.subscriptionLock.release()
+                return True
+            topicIndex = topicIndex + 1
+
+        if self.subscribedTopicCount >= MAX_SUBSCRIBED_TOPICS:
+            self.subscriptionLock.release()
+            return False
+
+        I64 topicPtr = stringToPtr( topicName )
+        I64 slot = self.subscribedTopicsAddress + self.subscribedTopicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" topicPtr ) : clobber( "memory" )
+        self.subscribedTopicCount = self.subscribedTopicCount + 1
+        self.needsPartitionAssignment = True
+
+        self.subscriptionLock.release()
+        return True
+
+    public function unsubscribe( self ) -> Void:
+
+        """
+        Clear all subscriptions and assignments.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.subscriptionLock.acquire()
+        self.subscriptionType = SUBSCRIPTION_NONE
+        self.subscribedTopicCount = 0
+        self.assignedPartitionCount = 0
+        self.generationId = -1
+        self.memberId = ""
+        self.needsPartitionAssignment = False
+        self.subscriptionLock.release()
+
+    public function assignPartition( self, String topicName, I64 partitionIndex ) -> Boolean:
+
+        """
+        Manually assign a specific partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            Boolean:
+                True if the partition was assigned.
+
+        Complexity:
+            Time: O(a) where a is assignedPartitionCount
+            Space: O(1)
+        """
+
+        self.subscriptionLock.acquire()
+
+        if self.subscriptionType == SUBSCRIPTION_TOPICS:
+            self.subscriptionLock.release()
+            return False
+
+        self.subscriptionType = SUBSCRIPTION_PARTITIONS
+
+        I64 searchIndex = 0
+        while searchIndex < self.assignedPartitionCount:
+            I64 stateSlot = self.assignedPartitionsAddress + searchIndex * 8
+            I64 statePtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" statePtr ) : input( "r" stateSlot ) : clobber()
+            ?TopicPartitionState existingState = None
+            asm volatile "movq $1, $0" : output( "=r" existingState ) : input( "r" statePtr ) : clobber()
+            if existingState.partitionIndex == partitionIndex and self.stringsEqual( existingState.topicName, topicName ):
+                self.subscriptionLock.release()
+                return True
+            searchIndex = searchIndex + 1
+
+        if self.assignedPartitionCount >= MAX_ASSIGNED_PARTITIONS:
+            self.subscriptionLock.release()
+            return False
+
+        TopicPartitionState newState = new TopicPartitionState( topicName, partitionIndex )
+        newState.resetStrategy = self.defaultResetStrategy
+        I64 newStatePtr = addressof newState
+        I64 slot = self.assignedPartitionsAddress + self.assignedPartitionCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" newStatePtr ) : clobber( "memory" )
+        self.assignedPartitionCount = self.assignedPartitionCount + 1
+        self.needsOffsetFetch = True
+
+        self.subscriptionLock.release()
+        return True
+
+    public function assignFromCoordinator( self, I64 topicNamesAddress, I64 partitionIndicesAddress, I64 assignmentCount ) -> Void:
+
+        """
+        Replace current assignments with coordinator-provided ones.
+        Called after SyncGroup response.
+
+        Parameters:
+            topicNamesAddress (I64):
+                Array of topic name pointers.
+            partitionIndicesAddress (I64):
+                Array of partition index values.
+            assignmentCount (I64):
+                Number of assignments.
+
+        Complexity:
+            Time: O(n) where n is assignmentCount
+            Space: O(n)
+        """
+
+        self.subscriptionLock.acquire()
+        self.assignedPartitionCount = 0
+
+        I64 assignIndex = 0
+        while assignIndex < assignmentCount and assignIndex < MAX_ASSIGNED_PARTITIONS:
+            I64 topicSlot = topicNamesAddress + assignIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+            String topicName = ptrToString( topicPtr )
+            I64 partSlot = partitionIndicesAddress + assignIndex * 8
+            I64 partitionIndex = 0
+            asm volatile "movq ($1), $0" : output( "=r" partitionIndex ) : input( "r" partSlot ) : clobber()
+
+            TopicPartitionState newState = new TopicPartitionState( topicName, partitionIndex )
+            newState.resetStrategy = self.defaultResetStrategy
+            I64 newStatePtr = addressof newState
+            I64 slot = self.assignedPartitionsAddress + self.assignedPartitionCount * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" newStatePtr ) : clobber( "memory" )
+            self.assignedPartitionCount = self.assignedPartitionCount + 1
+
+            assignIndex = assignIndex + 1
+
+        self.needsOffsetFetch = True
+        self.subscriptionLock.release()
+
+    public function getPartitionState( self, String topicName, I64 partitionIndex ) -> ?TopicPartitionState:
+
+        """
+        Find the state for a specific topic-partition.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            ?TopicPartitionState:
+                Partition state or None if not assigned.
+
+        Complexity:
+            Time: O(a) where a is assignedPartitionCount
+            Space: O(1)
+        """
+
+        I64 searchIndex = 0
+        while searchIndex < self.assignedPartitionCount:
+            I64 stateSlot = self.assignedPartitionsAddress + searchIndex * 8
+            I64 statePtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" statePtr ) : input( "r" stateSlot ) : clobber()
+            ?TopicPartitionState state = None
+            asm volatile "movq $1, $0" : output( "=r" state ) : input( "r" statePtr ) : clobber()
+            if state.partitionIndex == partitionIndex and self.stringsEqual( state.topicName, topicName ):
+                return state
+            searchIndex = searchIndex + 1
+        return None
+
+    public function getAssignedPartitionCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of assigned partitions.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.assignedPartitionCount
+
+    public function getAssignedPartition( self, I64 assignmentIndex ) -> TopicPartitionState:
+
+        """
+        Get assigned partition state by index.
+
+        Parameters:
+            assignmentIndex (I64):
+                Zero-based index.
+
+        Returns:
+            TopicPartitionState:
+                Partition state.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 stateSlot = self.assignedPartitionsAddress + assignmentIndex * 8
+        I64 statePtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" statePtr ) : input( "r" stateSlot ) : clobber()
+        ?TopicPartitionState state = None
+        asm volatile "movq $1, $0" : output( "=r" state ) : input( "r" statePtr ) : clobber()
+        return state
+
+    public function getSubscribedTopicCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of subscribed topics.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.subscribedTopicCount
+
+    public function getSubscribedTopic( self, I64 topicIndex ) -> String:
+
+        """
+        Get subscribed topic name by index.
+
+        Parameters:
+            topicIndex (I64):
+                Zero-based index.
+
+        Returns:
+            String:
+                Topic name.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 topicSlot = self.subscribedTopicsAddress + topicIndex * 8
+        I64 topicPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+        String topicName = ptrToString( topicPtr )
+        return topicName
+
+    public function getSubscriptionType( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Current subscription type constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.subscriptionType
+
+    public function setGenerationId( self, I64 generationId ) -> Void:
+
+        """
+        Update the consumer group generation.
+
+        Parameters:
+            generationId (I64):
+                New generation ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.generationId = generationId
+
+    public function getGenerationId( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Current generation ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.generationId
+
+    public function setMemberId( self, String memberId ) -> Void:
+
+        """
+        Update the consumer member ID.
+
+        Parameters:
+            memberId (String):
+                New member ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.memberId = memberId
+
+    public function getMemberId( self ) -> String:
+
+        """
+        Returns:
+            String:
+                Current member ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.memberId
+
+    public function setGroupId( self, String groupId ) -> Void:
+
+        """
+        Update the consumer group ID.
+
+        Parameters:
+            groupId (String):
+                New group ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.groupId = groupId
+
+    public function getGroupId( self ) -> String:
+
+        """
+        Returns:
+            String:
+                Current group ID.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.groupId
+
+    public function needsAssignment( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if partition assignment is needed.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.needsPartitionAssignment
+
+    public function clearNeedsAssignment( self ) -> Void:
+
+        """
+        Clear the assignment-needed flag after coordinator assigns.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.needsPartitionAssignment = False
+
+    public function needsFetch( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if committed offsets need to be fetched.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.needsOffsetFetch
+
+    public function clearNeedsFetch( self ) -> Void:
+
+        """
+        Clear the offset-fetch-needed flag.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.needsOffsetFetch = False
+
+    public function allPartitionsHavePositions( self ) -> Boolean:
+
+        """
+        Check if every assigned partition has a valid position.
+
+        Returns:
+            Boolean:
+                True if all positions are set.
+
+        Complexity:
+            Time: O(a) where a is assignedPartitionCount
+            Space: O(1)
+        """
+
+        I64 searchIndex = 0
+        while searchIndex < self.assignedPartitionCount:
+            I64 stateSlot = self.assignedPartitionsAddress + searchIndex * 8
+            I64 statePtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" statePtr ) : input( "r" stateSlot ) : clobber()
+            ?TopicPartitionState state = None
+            asm volatile "movq $1, $0" : output( "=r" state ) : input( "r" statePtr ) : clobber()
+            if not state.hasValidPosition():
+                return False
+            searchIndex = searchIndex + 1
+        return True
+
+    public function partitionsNeedingReset( self ) -> I64:
+
+        """
+        Count partitions that need a position reset.
+
+        Returns:
+            I64:
+                Number of partitions needing reset.
+
+        Complexity:
+            Time: O(a) where a is assignedPartitionCount
+            Space: O(1)
+        """
+
+        I64 resetCount = 0
+        I64 searchIndex = 0
+        while searchIndex < self.assignedPartitionCount:
+            I64 stateSlot = self.assignedPartitionsAddress + searchIndex * 8
+            I64 statePtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" statePtr ) : input( "r" stateSlot ) : clobber()
+            ?TopicPartitionState state = None
+            asm volatile "movq $1, $0" : output( "=r" state ) : input( "r" statePtr ) : clobber()
+            if state.needsPositionReset:
+                resetCount = resetCount + 1
+            searchIndex = searchIndex + 1
+        return resetCount
+
+    protect function stringsEqual( self, String first, String second ) -> Boolean:
+
+        """
+        Byte-level string comparison.
+
+        Parameters:
+            first (String):
+                First string.
+            second (String):
+                Second string.
+
+        Returns:
+            Boolean:
+                True if strings are equal.
+
+        Complexity:
+            Time: O(n) where n is string length
+            Space: O(1)
+        """
+
+        I64 firstLength = stringLen( first )
+        I64 secondLength = stringLen( second )
+        if firstLength != secondLength:
+            return False
+        I64 firstAddress = stringToPtr( first )
+        I64 secondAddress = stringToPtr( second )
+        I64 byteIndex = 0
+        while byteIndex < firstLength:
+            I64 firstByte = readByteAt( firstAddress, byteIndex )
+            I64 secondByte = readByteAt( secondAddress, byteIndex )
+            if firstByte != secondByte:
+                return False
+            byteIndex = byteIndex + 1
+        return True
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all allocated storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.subscribedTopicsAddress != 0:
+            dealloc( self.subscribedTopicsAddress )
+            self.subscribedTopicsAddress = 0
+        if self.assignedPartitionsAddress != 0:
+            dealloc( self.assignedPartitionsAddress )
+            self.assignedPartitionsAddress = 0
+
+export {
+    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
+    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
+    TopicPartitionState, SubscriptionState
+}

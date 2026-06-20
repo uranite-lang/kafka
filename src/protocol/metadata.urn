@@ -1,0 +1,555 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/metadata.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka Metadata request/response (API key 3). Retrieves cluster topology:
+# broker addresses, topic partition leaders, ISR sets, and controller
+# information. Essential for routing produce/fetch requests to the correct
+# partition leader.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.metadata
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString, readNullableString,
+    writeCompactString, readCompactString,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class MetadataRequest:
+
+    """
+    Kafka Metadata request. Can request metadata for specific topics or
+    all topics (null topic list). In v1+, passing a null/empty list fetches
+    all topics; in v0, an empty list means all topics.
+    """
+
+    public I64 topicCount
+    public I64 topicNamesAddress
+    public I64 apiVersion
+    public Boolean allowAutoTopicCreation
+
+    public function MetadataRequest( self, I64 apiVersion ) -> Void:
+
+        """
+        Construct a metadata request for all topics.
+
+        Parameters:
+            apiVersion (I64):
+                API version for encoding format selection.
+        """
+
+        self.topicCount = -1
+        self.topicNamesAddress = 0
+        self.apiVersion = apiVersion
+        self.allowAutoTopicCreation = True
+
+    public function addTopic( self, String topicName ) -> Void:
+
+        """
+        Add a topic to the metadata request. First call allocates the
+        topic name storage; subsequent calls extend it.
+
+        Parameters:
+            topicName (String):
+                Name of the topic to include in the request.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1)
+        """
+
+        if self.topicCount < 0:
+            self.topicCount = 0
+        I64 stringAddress = stringToPtr( topicName )
+        I64 stringLength = stringLen( topicName )
+        I64 entryAddress = alloc( 16 )
+        I64 addrSlot = entryAddress
+        I64 lenSlot = entryAddress + 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" addrSlot, "r" stringAddress ) : clobber( "memory" )
+        asm volatile "movq $1, ($0)" : output() : input( "r" lenSlot, "r" stringLength ) : clobber( "memory" )
+
+        if self.topicNamesAddress == 0:
+            self.topicNamesAddress = alloc( 128 )
+        I64 slotAddress = self.topicNamesAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" entryAddress ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the Metadata request body into the buffer.
+
+        v0-v8 (non-flexible): array_length(I32) + topic_names[String].
+        v9+ (flexible): compact_array_length + topic_names[CompactString] +
+        tagged_fields.
+
+        For all-topics request (topicCount == -1), encodes null array.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer for the encoded request.
+
+        Complexity:
+            Time: O(n) where n is number of topics
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 9
+
+        if self.topicCount < 0:
+            if flexible:
+                writeCompactArrayLength( buffer, -1 )
+            else:
+                writeArrayLength( buffer, -1 )
+        else:
+            if flexible:
+                writeCompactArrayLength( buffer, self.topicCount )
+            else:
+                writeArrayLength( buffer, self.topicCount )
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                I64 slotAddress = self.topicNamesAddress + topicIndex * 8
+                I64 entryAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" slotAddress ) : clobber()
+                I64 nameAddress = 0
+                I64 nameLength = 0
+                I64 addrSlot = entryAddress
+                I64 lenSlot = entryAddress + 8
+                asm volatile "movq ($1), $0" : output( "=r" nameAddress ) : input( "r" addrSlot ) : clobber()
+                asm volatile "movq ($1), $0" : output( "=r" nameLength ) : input( "r" lenSlot ) : clobber()
+                if flexible:
+                    buffer.putUnsignedVarI32( nameLength + 1 )
+                    buffer.putBytes( nameAddress, nameLength )
+                else:
+                    buffer.putI16( nameLength )
+                    buffer.putBytes( nameAddress, nameLength )
+                if flexible:
+                    writeTaggedFields( buffer )
+                topicIndex = topicIndex + 1
+
+        if self.apiVersion >= 4:
+            if self.allowAutoTopicCreation:
+                buffer.putI8( 1 )
+            else:
+                buffer.putI8( 0 )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate topic name storage. Must be called when the request
+        is no longer needed.
+
+        Complexity:
+            Time: O(n) where n is topicCount
+            Space: O(1)
+        """
+
+        if self.topicNamesAddress != 0:
+            I64 cleanupIndex = 0
+            while cleanupIndex < self.topicCount:
+                I64 slotAddress = self.topicNamesAddress + cleanupIndex * 8
+                I64 entryAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" slotAddress ) : clobber()
+                dealloc( entryAddress )
+                cleanupIndex = cleanupIndex + 1
+            dealloc( self.topicNamesAddress )
+            self.topicNamesAddress = 0
+
+public class BrokerInfo:
+
+    """
+    Broker metadata from a Metadata response: node ID, host, and port.
+    """
+
+    public I64 nodeId
+    public String host
+    public I64 port
+    public ?String rack
+
+    public function BrokerInfo( self, I64 nodeId, String host, I64 port, ?String rack ) -> Void:
+
+        """
+        Parameters:
+            nodeId (I64):
+                The broker's node ID.
+            host (String):
+                The broker's hostname.
+            port (I64):
+                The broker's port number.
+            rack (?String):
+                Optional rack identifier for rack-aware replication.
+        """
+
+        self.nodeId = nodeId
+        self.host = host
+        self.port = port
+        self.rack = rack
+
+public class PartitionInfo:
+
+    """
+    Partition metadata from a Metadata response: partition ID, leader,
+    replicas, and ISR (in-sync replicas).
+    """
+
+    public I64 errorCode
+    public I64 partitionIndex
+    public I64 leaderId
+    public I64 leaderEpoch
+    public I64 replicaCount
+    public I64 replicasAddress
+    public I64 isrCount
+    public I64 isrAddress
+
+    public function PartitionInfo( self ) -> Void:
+
+        """
+        Construct an empty partition info. Fields populated by decode.
+        """
+
+        self.errorCode = 0
+        self.partitionIndex = 0
+        self.leaderId = -1
+        self.leaderEpoch = -1
+        self.replicaCount = 0
+        self.replicasAddress = 0
+        self.isrCount = 0
+        self.isrAddress = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate replica and ISR arrays.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.replicasAddress != 0:
+            dealloc( self.replicasAddress )
+            self.replicasAddress = 0
+        if self.isrAddress != 0:
+            dealloc( self.isrAddress )
+            self.isrAddress = 0
+
+public class TopicInfo:
+
+    """
+    Topic metadata from a Metadata response: topic name, error code,
+    and partition information array.
+    """
+
+    public I64 errorCode
+    public String topicName
+    public Boolean isInternal
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function TopicInfo( self ) -> Void:
+
+        """
+        Construct an empty topic info. Fields populated by decode.
+        """
+
+        self.errorCode = 0
+        self.topicName = ""
+        self.isInternal = False
+        self.partitionCount = 0
+        self.partitionsAddress = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate partition info array and each partition's replica/ISR
+        arrays.
+
+        Complexity:
+            Time: O(n) where n is partitionCount
+            Space: O(1)
+        """
+
+        if self.partitionsAddress != 0:
+            dealloc( self.partitionsAddress )
+            self.partitionsAddress = 0
+
+public class MetadataResponse:
+
+    """
+    Decoded Kafka Metadata response containing broker list, controller
+    ID, and topic/partition metadata.
+    """
+
+    public I64 throttleTimeMs
+    public I64 brokerCount
+    public I64 brokersAddress
+    public I64 clusterId
+    public I64 controllerId
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function MetadataResponse( self ) -> Void:
+
+        """
+        Construct an empty metadata response.
+        """
+
+        self.throttleTimeMs = 0
+        self.brokerCount = 0
+        self.brokersAddress = 0
+        self.clusterId = 0
+        self.controllerId = -1
+        self.topicCount = 0
+        self.topicsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a Metadata response from the buffer. Extracts broker list,
+        cluster/controller IDs, and per-topic partition metadata including
+        leader, replica, and ISR node IDs.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded response.
+            apiVersion (I64):
+                API version used for decoding format selection.
+
+        Complexity:
+            Time: O(b + t*p*r) where b=brokers, t=topics, p=partitions, r=replicas
+            Space: O(b + t*p)
+        """
+
+        Boolean flexible = apiVersion >= 9
+
+        if apiVersion >= 3:
+            self.throttleTimeMs = buffer.getI32()
+
+        I64 brokerArrayLength = 0
+        if flexible:
+            brokerArrayLength = readCompactArrayLength( buffer )
+        else:
+            brokerArrayLength = readArrayLength( buffer )
+
+        if brokerArrayLength < 0:
+            brokerArrayLength = 0
+        self.brokerCount = brokerArrayLength
+
+        if brokerArrayLength > 0:
+            self.brokersAddress = alloc( brokerArrayLength * 8 )
+
+        I64 brokerIndex = 0
+        while brokerIndex < brokerArrayLength:
+            I64 nodeId = buffer.getI32()
+            String host = ""
+            if flexible:
+                host = readCompactString( buffer )
+            else:
+                host = readString( buffer )
+            I64 port = buffer.getI32()
+            ?String rack = None
+            if apiVersion >= 1:
+                if flexible:
+                    String rackStr = readCompactString( buffer )
+                    if stringLen( rackStr ) > 0:
+                        rack = rackStr
+                else:
+                    rack = readNullableString( buffer )
+            if flexible:
+                skipTaggedFields( buffer )
+            BrokerInfo broker = new BrokerInfo( nodeId, host, port, rack )
+            I64 brokerPtr = addressof broker
+            I64 brokerSlot = self.brokersAddress + brokerIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" brokerSlot, "r" brokerPtr ) : clobber( "memory" )
+            brokerIndex = brokerIndex + 1
+
+        if apiVersion >= 2:
+            if flexible:
+                readCompactString( buffer )
+            else:
+                readNullableString( buffer )
+
+        if apiVersion >= 1:
+            self.controllerId = buffer.getI32()
+
+        I64 topicArrayLength = 0
+        if flexible:
+            topicArrayLength = readCompactArrayLength( buffer )
+        else:
+            topicArrayLength = readArrayLength( buffer )
+
+        if topicArrayLength < 0:
+            topicArrayLength = 0
+        self.topicCount = topicArrayLength
+
+        if topicArrayLength > 0:
+            self.topicsAddress = alloc( topicArrayLength * 8 )
+
+        I64 topicIndex = 0
+        while topicIndex < topicArrayLength:
+            I64 topicErrorCode = buffer.getI16()
+            String topicName = ""
+            if flexible:
+                topicName = readCompactString( buffer )
+            else:
+                topicName = readString( buffer )
+            Boolean isInternal = False
+            if apiVersion >= 1:
+                I64 isInternalByte = buffer.getI8()
+                isInternal = isInternalByte != 0
+
+            I64 partitionArrayLength = 0
+            if flexible:
+                partitionArrayLength = readCompactArrayLength( buffer )
+            else:
+                partitionArrayLength = readArrayLength( buffer )
+            if partitionArrayLength < 0:
+                partitionArrayLength = 0
+
+            I64 partitionsAddress = 0
+            if partitionArrayLength > 0:
+                partitionsAddress = alloc( partitionArrayLength * 8 )
+
+            I64 partitionIndex = 0
+            while partitionIndex < partitionArrayLength:
+                I64 partitionErrorCode = buffer.getI16()
+                I64 partitionId = buffer.getI32()
+                I64 leaderId = buffer.getI32()
+
+                I64 leaderEpoch = -1
+                if apiVersion >= 7:
+                    leaderEpoch = buffer.getI32()
+
+                I64 replicaArrayLength = 0
+                if flexible:
+                    replicaArrayLength = readCompactArrayLength( buffer )
+                else:
+                    replicaArrayLength = readArrayLength( buffer )
+                if replicaArrayLength < 0:
+                    replicaArrayLength = 0
+
+                I64 replicasAddress = 0
+                if replicaArrayLength > 0:
+                    replicasAddress = alloc( replicaArrayLength * 8 )
+                I64 replicaIndex = 0
+                while replicaIndex < replicaArrayLength:
+                    I64 replicaNodeId = buffer.getI32()
+                    I64 replicaSlot = replicasAddress + replicaIndex * 8
+                    asm volatile "movq $1, ($0)" : output() : input( "r" replicaSlot, "r" replicaNodeId ) : clobber( "memory" )
+                    replicaIndex = replicaIndex + 1
+
+                I64 isrArrayLength = 0
+                if flexible:
+                    isrArrayLength = readCompactArrayLength( buffer )
+                else:
+                    isrArrayLength = readArrayLength( buffer )
+                if isrArrayLength < 0:
+                    isrArrayLength = 0
+
+                I64 isrAddress = 0
+                if isrArrayLength > 0:
+                    isrAddress = alloc( isrArrayLength * 8 )
+                I64 isrIndex = 0
+                while isrIndex < isrArrayLength:
+                    I64 isrNodeId = buffer.getI32()
+                    I64 isrSlot = isrAddress + isrIndex * 8
+                    asm volatile "movq $1, ($0)" : output() : input( "r" isrSlot, "r" isrNodeId ) : clobber( "memory" )
+                    isrIndex = isrIndex + 1
+
+                if apiVersion >= 5:
+                    I64 offlineReplicaCount = 0
+                    if flexible:
+                        offlineReplicaCount = readCompactArrayLength( buffer )
+                    else:
+                        offlineReplicaCount = readArrayLength( buffer )
+                    if offlineReplicaCount < 0:
+                        offlineReplicaCount = 0
+                    I64 offlineSkipIndex = 0
+                    while offlineSkipIndex < offlineReplicaCount:
+                        buffer.getI32()
+                        offlineSkipIndex = offlineSkipIndex + 1
+
+                if flexible:
+                    skipTaggedFields( buffer )
+
+                PartitionInfo partInfo = new PartitionInfo()
+                partInfo.errorCode = partitionErrorCode
+                partInfo.partitionIndex = partitionId
+                partInfo.leaderId = leaderId
+                partInfo.leaderEpoch = leaderEpoch
+                partInfo.replicaCount = replicaArrayLength
+                partInfo.replicasAddress = replicasAddress
+                partInfo.isrCount = isrArrayLength
+                partInfo.isrAddress = isrAddress
+
+                I64 partInfoPtr = addressof partInfo
+                I64 partSlot = partitionsAddress + partitionIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partInfoPtr ) : clobber( "memory" )
+                partitionIndex = partitionIndex + 1
+
+            if flexible:
+                skipTaggedFields( buffer )
+
+            TopicInfo topicInfo = new TopicInfo()
+            topicInfo.errorCode = topicErrorCode
+            topicInfo.topicName = topicName
+            topicInfo.isInternal = isInternal
+            topicInfo.partitionCount = partitionArrayLength
+            topicInfo.partitionsAddress = partitionsAddress
+
+            I64 topicInfoPtr = addressof topicInfo
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" topicSlot, "r" topicInfoPtr ) : clobber( "memory" )
+            topicIndex = topicIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all response data including broker, topic, and
+        partition arrays.
+
+        Complexity:
+            Time: O(t) where t is topicCount
+            Space: O(1)
+        """
+
+        if self.brokersAddress != 0:
+            dealloc( self.brokersAddress )
+            self.brokersAddress = 0
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+export {
+    MetadataRequest,
+    BrokerInfo,
+    PartitionInfo,
+    TopicInfo,
+    MetadataResponse
+}

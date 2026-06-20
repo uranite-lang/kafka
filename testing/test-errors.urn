@@ -1,0 +1,41 @@
+package testing
+
+from errors import KafkaError, BrokerResponseError, errorForCode
+from uranite.testing.assertions import {
+    assertEqualI64, assertTrue, assertEqualStr
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka Errors Tests ===" )
+
+    KafkaError baseError = new KafkaError( "test error", 0, False, False, None )
+    assertEqualStr( "test error", baseError.message, "KafkaError message" )
+    putsln( "KafkaError OK" )
+
+    BrokerResponseError noError = errorForCode( 0 )
+    assertEqualI64( 0, noError.errorCode, "errorForCode(0) code" )
+    putsln( "errorForCode(0) OK" )
+
+    BrokerResponseError unknownError = errorForCode( -1 )
+    assertEqualI64( -1, unknownError.errorCode, "errorForCode(-1) code" )
+    putsln( "errorForCode(-1) OK" )
+
+    BrokerResponseError offsetOutOfRange = errorForCode( 1 )
+    assertEqualI64( 1, offsetOutOfRange.errorCode, "errorForCode(1) code" )
+    putsln( "errorForCode(1) OK" )
+
+    BrokerResponseError leaderNotAvail = errorForCode( 5 )
+    assertEqualI64( 5, leaderNotAvail.errorCode, "errorForCode(5) code" )
+    putsln( "errorForCode(5) OK" )
+
+    BrokerResponseError requestTimeout = errorForCode( 7 )
+    assertEqualI64( 7, requestTimeout.errorCode, "errorForCode(7) code" )
+    putsln( "errorForCode(7) OK" )
+
+    BrokerResponseError topicAuthFailed = errorForCode( 29 )
+    assertEqualI64( 29, topicAuthFailed.errorCode, "errorForCode(29) code" )
+    putsln( "errorForCode(29) OK" )
+
+    putsln( "=== All Kafka Errors Tests Passed ===" )
+    return 0

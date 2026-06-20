@@ -1,0 +1,53 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Re-exports the entire Kafka record layer: modern records (magic 2),
+# legacy records (magic 0/1), batch containers, memory records wrapper,
+# and compression dispatch.
+#
+
+package kafka.record
+
+from record.record import KafkaRecordHeader, KafkaRecord, varintSize
+from record.batch import {
+    RECORD_BATCH_OVERHEAD, MAGIC_VALUE,
+    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
+    COMPRESSION_LZ4, COMPRESSION_ZSTD,
+    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
+    RecordBatch, RecordBatchBuilder
+}
+from record.legacy-record import {
+    MAGIC_V0, MAGIC_V1,
+    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord
+}
+from record.legacy-batch import LOG_OVERHEAD, LegacyRecordBatch
+from record.memory-records import {
+    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
+    BatchEntry, MemoryRecords
+}
+from record.compressor import {
+    compressRecords, decompressRecords, compressionName
+}
+
+export {
+    KafkaRecordHeader, KafkaRecord, varintSize,
+    RECORD_BATCH_OVERHEAD, MAGIC_VALUE,
+    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
+    COMPRESSION_LZ4, COMPRESSION_ZSTD,
+    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
+    RecordBatch, RecordBatchBuilder,
+    MAGIC_V0, MAGIC_V1,
+    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord,
+    LOG_OVERHEAD, LegacyRecordBatch,
+    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
+    BatchEntry, MemoryRecords,
+    compressRecords, decompressRecords, compressionName
+}

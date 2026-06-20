@@ -1,0 +1,416 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/errors.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka error types matching the broker response error codes from the
+# Kafka wire protocol specification. Each error class carries an errno
+# constant, human-readable message, and flags for retriability and
+# metadata invalidation.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.errors
+
+from uranite.errors.error import Error
+
+public class KafkaError extends Error:
+
+    """
+    Base class for all Kafka-related errors. Carries the broker error code,
+    a human-readable description, and flags indicating whether the error is
+    retriable or invalidates cached metadata.
+    """
+
+    public I64 errorCode
+    public Boolean retriable
+    public Boolean invalidMetadata
+
+    public function KafkaError( self, String message, I64 errorCode, Boolean retriable, Boolean invalidMetadata, ?Error cause ) -> Void:
+
+        """
+        Construct a Kafka error.
+
+        Parameters:
+            message (String):
+                Human-readable error description.
+            errorCode (I64):
+                Kafka broker error code.
+            retriable (Boolean):
+                Whether the operation that caused this error can be retried.
+            invalidMetadata (Boolean):
+                Whether cached cluster metadata should be refreshed.
+            cause (?Error):
+                Optional underlying error.
+        """
+
+        parent( message, errorCode, cause )
+        self.errorCode = errorCode
+        self.retriable = retriable
+        self.invalidMetadata = invalidMetadata
+
+public class KafkaConnectionError extends KafkaError:
+
+    """ Raised when a broker connection fails or is lost. """
+
+    public function KafkaConnectionError( self, String message, ?Error cause ) -> Void:
+
+        """
+        Parameters:
+            message (String):
+                Description of the connection failure.
+            cause (?Error):
+                Optional underlying error.
+        """
+
+        parent( message, -1, True, True, cause )
+
+public class KafkaTimeoutError extends KafkaError:
+
+    """ Raised when a Kafka operation exceeds its timeout. """
+
+    public function KafkaTimeoutError( self, String message, ?Error cause ) -> Void:
+
+        """
+        Parameters:
+            message (String):
+                Description of the timeout condition.
+            cause (?Error):
+                Optional underlying error.
+        """
+
+        parent( message, -2, True, False, cause )
+
+public class BrokerResponseError extends KafkaError:
+
+    """
+    Error received from a Kafka broker in a protocol response. The
+    errorCode matches the Kafka protocol error code specification.
+    """
+
+    public String description
+
+    public function BrokerResponseError( self, String message, I64 errorCode, String description, Boolean retriable, Boolean invalidMetadata ) -> Void:
+
+        """
+        Parameters:
+            message (String):
+                Short error name.
+            errorCode (I64):
+                Kafka protocol error code.
+            description (String):
+                Longer description of the error condition.
+            retriable (Boolean):
+                Whether the operation can be retried.
+            invalidMetadata (Boolean):
+                Whether metadata should be refreshed.
+        """
+
+        parent( message, errorCode, retriable, invalidMetadata, None )
+        self.description = description
+
+public class UnknownError extends BrokerResponseError:
+    """ Broker error code -1: unknown server error. """
+    public function UnknownError( self ) -> Void:
+        parent( "UnknownError", -1, "The server experienced an unexpected error", True, False )
+
+public class OffsetOutOfRangeError extends BrokerResponseError:
+    """ Broker error code 1: requested offset is out of range. """
+    public function OffsetOutOfRangeError( self ) -> Void:
+        parent( "OffsetOutOfRangeError", 1, "The requested offset is not within the range of offsets maintained by the server", False, False )
+
+public class CorruptMessageError extends BrokerResponseError:
+    """ Broker error code 2: message failed CRC check or is otherwise corrupt. """
+    public function CorruptMessageError( self ) -> Void:
+        parent( "CorruptMessageError", 2, "The message contents does not match the message CRC or is otherwise corrupt", True, False )
+
+public class UnknownTopicOrPartitionError extends BrokerResponseError:
+    """ Broker error code 3: topic or partition does not exist. """
+    public function UnknownTopicOrPartitionError( self ) -> Void:
+        parent( "UnknownTopicOrPartitionError", 3, "This server does not host this topic-partition", True, True )
+
+public class InvalidFetchSizeError extends BrokerResponseError:
+    """ Broker error code 4: fetch size is invalid. """
+    public function InvalidFetchSizeError( self ) -> Void:
+        parent( "InvalidFetchSizeError", 4, "The requested fetch size is invalid", False, False )
+
+public class LeaderNotAvailableError extends BrokerResponseError:
+    """ Broker error code 5: no leader available for partition. """
+    public function LeaderNotAvailableError( self ) -> Void:
+        parent( "LeaderNotAvailableError", 5, "There is no leader for this topic-partition", True, True )
+
+public class NotLeaderForPartitionError extends BrokerResponseError:
+    """ Broker error code 6: broker is not the leader for the partition. """
+    public function NotLeaderForPartitionError( self ) -> Void:
+        parent( "NotLeaderForPartitionError", 6, "This server is not the leader for that topic-partition", True, True )
+
+public class RequestTimedOutError extends BrokerResponseError:
+    """ Broker error code 7: request timed out on the broker. """
+    public function RequestTimedOutError( self ) -> Void:
+        parent( "RequestTimedOutError", 7, "The request timed out", True, False )
+
+public class BrokerNotAvailableError extends BrokerResponseError:
+    """ Broker error code 8: broker is not available. """
+    public function BrokerNotAvailableError( self ) -> Void:
+        parent( "BrokerNotAvailableError", 8, "The broker is not available", False, False )
+
+public class ReplicaNotAvailableError extends BrokerResponseError:
+    """ Broker error code 9: replica is not available. """
+    public function ReplicaNotAvailableError( self ) -> Void:
+        parent( "ReplicaNotAvailableError", 9, "The replica is not available for the requested topic-partition", True, False )
+
+public class MessageTooLargeError extends BrokerResponseError:
+    """ Broker error code 10: message exceeds configured maximum. """
+    public function MessageTooLargeError( self ) -> Void:
+        parent( "MessageTooLargeError", 10, "The request included a message larger than the max message size", False, False )
+
+public class StaleControllerEpochError extends BrokerResponseError:
+    """ Broker error code 11: stale controller epoch. """
+    public function StaleControllerEpochError( self ) -> Void:
+        parent( "StaleControllerEpochError", 11, "The controller moved to another broker", False, False )
+
+public class OffsetMetadataTooLargeError extends BrokerResponseError:
+    """ Broker error code 12: offset metadata too large. """
+    public function OffsetMetadataTooLargeError( self ) -> Void:
+        parent( "OffsetMetadataTooLargeError", 12, "The metadata field of the offset request was too large", False, False )
+
+public class GroupLoadInProgressError extends BrokerResponseError:
+    """ Broker error code 14: group coordinator is loading. """
+    public function GroupLoadInProgressError( self ) -> Void:
+        parent( "GroupLoadInProgressError", 14, "The coordinator is loading and hence can't process requests", True, False )
+
+public class GroupCoordinatorNotAvailableError extends BrokerResponseError:
+    """ Broker error code 15: group coordinator not available. """
+    public function GroupCoordinatorNotAvailableError( self ) -> Void:
+        parent( "GroupCoordinatorNotAvailableError", 15, "The group coordinator is not available", True, True )
+
+public class NotCoordinatorForGroupError extends BrokerResponseError:
+    """ Broker error code 16: not coordinator for group. """
+    public function NotCoordinatorForGroupError( self ) -> Void:
+        parent( "NotCoordinatorForGroupError", 16, "This is not the correct coordinator for this group", True, True )
+
+public class InvalidTopicError extends BrokerResponseError:
+    """ Broker error code 17: invalid topic. """
+    public function InvalidTopicError( self ) -> Void:
+        parent( "InvalidTopicError", 17, "The request attempted to perform an operation on an invalid topic", False, False )
+
+public class RecordListTooLargeError extends BrokerResponseError:
+    """ Broker error code 18: record batch too large. """
+    public function RecordListTooLargeError( self ) -> Void:
+        parent( "RecordListTooLargeError", 18, "The request included message batch larger than the configured segment size", False, False )
+
+public class NotEnoughReplicasError extends BrokerResponseError:
+    """ Broker error code 19: not enough replicas. """
+    public function NotEnoughReplicasError( self ) -> Void:
+        parent( "NotEnoughReplicasError", 19, "Messages are rejected since there are fewer in-sync replicas than required", True, False )
+
+public class NotEnoughReplicasAfterAppendError extends BrokerResponseError:
+    """ Broker error code 20: not enough replicas after append. """
+    public function NotEnoughReplicasAfterAppendError( self ) -> Void:
+        parent( "NotEnoughReplicasAfterAppendError", 20, "Messages are written to the log, but to fewer in-sync replicas than required", True, False )
+
+public class InvalidRequiredAcksError extends BrokerResponseError:
+    """ Broker error code 21: invalid required acks. """
+    public function InvalidRequiredAcksError( self ) -> Void:
+        parent( "InvalidRequiredAcksError", 21, "Produce request specified an invalid value for required acks", False, False )
+
+public class IllegalGenerationError extends BrokerResponseError:
+    """ Broker error code 22: illegal consumer group generation. """
+    public function IllegalGenerationError( self ) -> Void:
+        parent( "IllegalGenerationError", 22, "Specified group generation id is not valid", False, False )
+
+public class InconsistentGroupProtocolError extends BrokerResponseError:
+    """ Broker error code 23: inconsistent group protocol. """
+    public function InconsistentGroupProtocolError( self ) -> Void:
+        parent( "InconsistentGroupProtocolError", 23, "The group member's supported protocols are incompatible with those of existing members", False, False )
+
+public class InvalidGroupIdError extends BrokerResponseError:
+    """ Broker error code 24: invalid group ID. """
+    public function InvalidGroupIdError( self ) -> Void:
+        parent( "InvalidGroupIdError", 24, "The configured groupId is invalid", False, False )
+
+public class UnknownMemberIdError extends BrokerResponseError:
+    """ Broker error code 25: unknown member ID. """
+    public function UnknownMemberIdError( self ) -> Void:
+        parent( "UnknownMemberIdError", 25, "The coordinator is not aware of this member", False, False )
+
+public class InvalidSessionTimeoutError extends BrokerResponseError:
+    """ Broker error code 26: invalid session timeout. """
+    public function InvalidSessionTimeoutError( self ) -> Void:
+        parent( "InvalidSessionTimeoutError", 26, "The session timeout is not within the range allowed by the broker", False, False )
+
+public class RebalanceInProgressError extends BrokerResponseError:
+    """ Broker error code 27: rebalance in progress. """
+    public function RebalanceInProgressError( self ) -> Void:
+        parent( "RebalanceInProgressError", 27, "The group is rebalancing, so a rejoin is needed", False, False )
+
+public class TopicAlreadyExistsError extends BrokerResponseError:
+    """ Broker error code 36: topic already exists. """
+    public function TopicAlreadyExistsError( self ) -> Void:
+        parent( "TopicAlreadyExistsError", 36, "Topic already exists", False, False )
+
+public class InvalidPartitionsError extends BrokerResponseError:
+    """ Broker error code 37: invalid number of partitions. """
+    public function InvalidPartitionsError( self ) -> Void:
+        parent( "InvalidPartitionsError", 37, "Number of partitions is invalid", False, False )
+
+public class InvalidReplicationFactorError extends BrokerResponseError:
+    """ Broker error code 38: invalid replication factor. """
+    public function InvalidReplicationFactorError( self ) -> Void:
+        parent( "InvalidReplicationFactorError", 38, "Replication factor is invalid", False, False )
+
+public class TopicAuthorizationFailedError extends BrokerResponseError:
+    """ Broker error code 29: topic authorization failed. """
+    public function TopicAuthorizationFailedError( self ) -> Void:
+        parent( "TopicAuthorizationFailedError", 29, "Topic authorization failed", False, False )
+
+public class GroupAuthorizationFailedError extends BrokerResponseError:
+    """ Broker error code 30: group authorization failed. """
+    public function GroupAuthorizationFailedError( self ) -> Void:
+        parent( "GroupAuthorizationFailedError", 30, "Group authorization failed", False, False )
+
+public class ClusterAuthorizationFailedError extends BrokerResponseError:
+    """ Broker error code 31: cluster authorization failed. """
+    public function ClusterAuthorizationFailedError( self ) -> Void:
+        parent( "ClusterAuthorizationFailedError", 31, "Cluster authorization failed", False, False )
+
+public function errorForCode( I64 errorCode ) -> BrokerResponseError:
+
+    """
+    Look up the appropriate BrokerResponseError subclass for a Kafka
+    protocol error code. Returns an UnknownError for unrecognized codes.
+
+    Parameters:
+        errorCode (I64):
+            The Kafka protocol error code from a broker response.
+
+    Returns:
+        BrokerResponseError:
+            The error instance matching the code.
+
+    Complexity:
+        Time: O(1) (linear scan of known codes, bounded constant)
+        Space: O(1)
+    """
+
+    if errorCode == 0:
+        return new BrokerResponseError( "NoError", 0, "Success", False, False )
+    elif errorCode == -1:
+        return new UnknownError()
+    elif errorCode == 1:
+        return new OffsetOutOfRangeError()
+    elif errorCode == 2:
+        return new CorruptMessageError()
+    elif errorCode == 3:
+        return new UnknownTopicOrPartitionError()
+    elif errorCode == 4:
+        return new InvalidFetchSizeError()
+    elif errorCode == 5:
+        return new LeaderNotAvailableError()
+    elif errorCode == 6:
+        return new NotLeaderForPartitionError()
+    elif errorCode == 7:
+        return new RequestTimedOutError()
+    elif errorCode == 8:
+        return new BrokerNotAvailableError()
+    elif errorCode == 9:
+        return new ReplicaNotAvailableError()
+    elif errorCode == 10:
+        return new MessageTooLargeError()
+    elif errorCode == 11:
+        return new StaleControllerEpochError()
+    elif errorCode == 12:
+        return new OffsetMetadataTooLargeError()
+    elif errorCode == 14:
+        return new GroupLoadInProgressError()
+    elif errorCode == 15:
+        return new GroupCoordinatorNotAvailableError()
+    elif errorCode == 16:
+        return new NotCoordinatorForGroupError()
+    elif errorCode == 17:
+        return new InvalidTopicError()
+    elif errorCode == 18:
+        return new RecordListTooLargeError()
+    elif errorCode == 19:
+        return new NotEnoughReplicasError()
+    elif errorCode == 20:
+        return new NotEnoughReplicasAfterAppendError()
+    elif errorCode == 21:
+        return new InvalidRequiredAcksError()
+    elif errorCode == 22:
+        return new IllegalGenerationError()
+    elif errorCode == 23:
+        return new InconsistentGroupProtocolError()
+    elif errorCode == 24:
+        return new InvalidGroupIdError()
+    elif errorCode == 25:
+        return new UnknownMemberIdError()
+    elif errorCode == 26:
+        return new InvalidSessionTimeoutError()
+    elif errorCode == 27:
+        return new RebalanceInProgressError()
+    elif errorCode == 29:
+        return new TopicAuthorizationFailedError()
+    elif errorCode == 30:
+        return new GroupAuthorizationFailedError()
+    elif errorCode == 31:
+        return new ClusterAuthorizationFailedError()
+    elif errorCode == 36:
+        return new TopicAlreadyExistsError()
+    elif errorCode == 37:
+        return new InvalidPartitionsError()
+    elif errorCode == 38:
+        return new InvalidReplicationFactorError()
+    return new BrokerResponseError( "UnknownBrokerError", errorCode, "Unknown broker error code", False, False )
+
+export {
+    KafkaError,
+    KafkaConnectionError,
+    KafkaTimeoutError,
+    BrokerResponseError,
+    UnknownError,
+    OffsetOutOfRangeError,
+    CorruptMessageError,
+    UnknownTopicOrPartitionError,
+    InvalidFetchSizeError,
+    LeaderNotAvailableError,
+    NotLeaderForPartitionError,
+    RequestTimedOutError,
+    BrokerNotAvailableError,
+    ReplicaNotAvailableError,
+    MessageTooLargeError,
+    StaleControllerEpochError,
+    OffsetMetadataTooLargeError,
+    GroupLoadInProgressError,
+    GroupCoordinatorNotAvailableError,
+    NotCoordinatorForGroupError,
+    InvalidTopicError,
+    RecordListTooLargeError,
+    NotEnoughReplicasError,
+    NotEnoughReplicasAfterAppendError,
+    InvalidRequiredAcksError,
+    IllegalGenerationError,
+    InconsistentGroupProtocolError,
+    InvalidGroupIdError,
+    UnknownMemberIdError,
+    InvalidSessionTimeoutError,
+    RebalanceInProgressError,
+    TopicAlreadyExistsError,
+    InvalidPartitionsError,
+    InvalidReplicationFactorError,
+    TopicAuthorizationFailedError,
+    GroupAuthorizationFailedError,
+    ClusterAuthorizationFailedError,
+    errorForCode
+}

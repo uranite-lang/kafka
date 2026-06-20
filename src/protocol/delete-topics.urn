@@ -1,0 +1,312 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/delete-topics.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka DeleteTopics API (key 20). Deletes one or more topics from
+# the cluster. Requires cluster admin permissions.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.deletetopics
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString,
+    writeCompactString, readCompactString,
+    writeArrayLength, readArrayLength,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class DeleteTopicsRequest:
+
+    """
+    DeleteTopics API request (key 20). Specifies topics to delete and
+    a timeout for the operation.
+    """
+
+    public I64 apiVersion
+    public I64 topicCount
+    public I64 topicCapacity
+    public I64 topicNamesAddress
+    public I64 timeoutMs
+
+    public function DeleteTopicsRequest( self, I64 apiVersion, I64 timeoutMs ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version (0-6).
+            timeoutMs (I64):
+                Operation timeout in milliseconds.
+        """
+
+        self.apiVersion = apiVersion
+        self.timeoutMs = timeoutMs
+        self.topicCount = 0
+        self.topicCapacity = 8
+        self.topicNamesAddress = alloc( self.topicCapacity * 8 )
+
+    public function addTopic( self, String topicName ) -> Void:
+
+        """
+        Add a topic to the deletion request.
+
+        Parameters:
+            topicName (String):
+                Name of the topic to delete.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.topicCount >= self.topicCapacity:
+            I64 newCapacity = self.topicCapacity * 2
+            I64 newAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.topicCount:
+                I64 srcSlot = self.topicNamesAddress + copyIndex * 8
+                I64 dstSlot = newAddress + copyIndex * 8
+                I64 namePtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" namePtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" namePtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.topicNamesAddress )
+            self.topicNamesAddress = newAddress
+            self.topicCapacity = newCapacity
+
+        I64 nameAddress = stringToPtr( topicName )
+        I64 nameLength = stringLen( topicName )
+        I64 storedAddress = alloc( nameLength + 1 )
+        I64 byteIndex = 0
+        while byteIndex < nameLength:
+            I64 byteValue = readByteAt( nameAddress, byteIndex )
+            writeByteAt( storedAddress, byteIndex, byteValue )
+            byteIndex = byteIndex + 1
+        writeByteAt( storedAddress, nameLength, 0 )
+
+        I64 slot = self.topicNamesAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" storedAddress ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the DeleteTopics request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t) where t is topicCount
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 4
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 slot = self.topicNamesAddress + topicIndex * 8
+            I64 nameAddress = 0
+            asm volatile "movq ($1), $0" : output( "=r" nameAddress ) : input( "r" slot ) : clobber()
+            String topicName = ptrToString( nameAddress )
+            if flexible:
+                writeCompactString( buffer, topicName )
+            else:
+                writeString( buffer, topicName )
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        buffer.putI32( self.timeoutMs )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release stored topic name copies and the names array.
+
+        Complexity:
+            Time: O(t)
+            Space: O(1)
+        """
+
+        if self.topicNamesAddress != 0:
+            I64 topicIndex = 0
+            while topicIndex < self.topicCount:
+                I64 slot = self.topicNamesAddress + topicIndex * 8
+                I64 nameAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" nameAddress ) : input( "r" slot ) : clobber()
+                dealloc( nameAddress )
+                topicIndex = topicIndex + 1
+            dealloc( self.topicNamesAddress )
+            self.topicNamesAddress = 0
+
+public class DeleteTopicResult:
+
+    """
+    Per-topic result from DeleteTopics response.
+    """
+
+    public String topicName
+    public I64 errorCode
+    public String errorMessage
+
+    public function DeleteTopicResult( self, String topicName, I64 errorCode ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Name of the topic.
+            errorCode (I64):
+                Error code (0 for success).
+        """
+
+        self.topicName = topicName
+        self.errorCode = errorCode
+        self.errorMessage = ""
+
+public class DeleteTopicsResponse:
+
+    """
+    DeleteTopics API response. Contains per-topic deletion results.
+    """
+
+    public I64 apiVersion
+    public I64 throttleTimeMs
+    public I64 resultCount
+    public I64 resultsAddress
+
+    public function DeleteTopicsResponse( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for decoding.
+        """
+
+        self.apiVersion = apiVersion
+        self.throttleTimeMs = 0
+        self.resultCount = 0
+        self.resultsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Decode a DeleteTopics response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+
+        Complexity:
+            Time: O(t) where t is topic count
+            Space: O(t)
+        """
+
+        Boolean flexible = self.apiVersion >= 4
+
+        if self.apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        if flexible:
+            self.resultCount = readCompactArrayLength( buffer )
+        else:
+            self.resultCount = readArrayLength( buffer )
+
+        if self.resultCount > 0:
+            self.resultsAddress = alloc( self.resultCount * 8 )
+            I64 resultIndex = 0
+            while resultIndex < self.resultCount:
+                String topicName = ""
+                if flexible:
+                    topicName = readCompactString( buffer )
+                else:
+                    topicName = readString( buffer )
+
+                I64 errorCode = buffer.getI16()
+
+                DeleteTopicResult result = new DeleteTopicResult( topicName, errorCode )
+
+                if self.apiVersion >= 5:
+                    result.errorMessage = readCompactString( buffer )
+
+                if flexible:
+                    skipTaggedFields( buffer )
+
+                I64 resultPtr = addressof result
+                I64 resultSlot = self.resultsAddress + resultIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" resultSlot, "r" resultPtr ) : clobber( "memory" )
+                resultIndex = resultIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function getResult( self, I64 resultIndex ) -> DeleteTopicResult:
+
+        """
+        Retrieve a per-topic result by index.
+
+        Parameters:
+            resultIndex (I64):
+                Zero-based index.
+
+        Returns:
+            DeleteTopicResult:
+                The result at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 resultSlot = self.resultsAddress + resultIndex * 8
+        I64 resultPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" resultPtr ) : input( "r" resultSlot ) : clobber()
+        ?DeleteTopicResult result = None
+        asm volatile "movq $1, $0" : output( "=r" result ) : input( "r" resultPtr ) : clobber()
+        return result
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release response resources.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.resultsAddress != 0:
+            dealloc( self.resultsAddress )
+            self.resultsAddress = 0
+
+export {
+    DeleteTopicsRequest,
+    DeleteTopicResult,
+    DeleteTopicsResponse
+}

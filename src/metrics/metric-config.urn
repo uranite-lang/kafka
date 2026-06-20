@@ -1,0 +1,150 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/metric-config.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# MetricConfig holds configuration parameters for metrics: sampling
+# window, number of samples, quota enforcement, and time unit.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.metricconfig
+
+const I64 TIME_UNIT_MILLISECONDS = 1
+const I64 TIME_UNIT_SECONDS = 1000
+const I64 TIME_UNIT_MINUTES = 60000
+
+const I64 DEFAULT_SAMPLES = 2
+const I64 DEFAULT_WINDOW_MS = 30000
+
+public class MetricConfig:
+
+    """
+    Configuration for metric measurement. Controls the sampling window
+    size, number of sample bins, time granularity, and optional quota
+    enforcement with upper or lower bound.
+    """
+
+    public I64 samples
+    public I64 timeWindowMs
+    public I64 timeUnit
+    public Boolean hasQuota
+    public I64 quotaBound
+    public Boolean quotaIsUpper
+    public I64 recordingLevel
+
+    public function MetricConfig( self ) -> Void:
+
+        """
+        Construct with defaults: 2 samples, 30-second window,
+        millisecond time unit, no quota.
+        """
+
+        self.samples = DEFAULT_SAMPLES
+        self.timeWindowMs = DEFAULT_WINDOW_MS
+        self.timeUnit = TIME_UNIT_MILLISECONDS
+        self.hasQuota = False
+        self.quotaBound = 0
+        self.quotaIsUpper = True
+        self.recordingLevel = 0
+
+    public function setSamples( self, I64 samples ) -> MetricConfig:
+
+        """
+        Set the number of sample bins.
+
+        Parameters:
+            samples (I64):
+                Number of samples (must be >= 1).
+
+        Returns:
+            MetricConfig:
+                Self for chaining.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if samples >= 1:
+            self.samples = samples
+        return self
+
+    public function setTimeWindowMs( self, I64 timeWindowMs ) -> MetricConfig:
+
+        """
+        Set the total time window in milliseconds.
+
+        Parameters:
+            timeWindowMs (I64):
+                Window size in milliseconds.
+
+        Returns:
+            MetricConfig:
+                Self for chaining.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.timeWindowMs = timeWindowMs
+        return self
+
+    public function setQuota( self, I64 bound, Boolean isUpper ) -> MetricConfig:
+
+        """
+        Set a quota on this metric.
+
+        Parameters:
+            bound (I64):
+                Quota threshold value (scaled by 1000 for fixed-point).
+            isUpper (Boolean):
+                True for upper bound, False for lower bound.
+
+        Returns:
+            MetricConfig:
+                Self for chaining.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.hasQuota = True
+        self.quotaBound = bound
+        self.quotaIsUpper = isUpper
+        return self
+
+    public function sampleWindowMs( self ) -> I64:
+
+        """
+        Calculate the duration of a single sample bin.
+
+        Returns:
+            I64:
+                Sample window duration in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.timeWindowMs / self.samples
+
+export {
+    TIME_UNIT_MILLISECONDS, TIME_UNIT_SECONDS, TIME_UNIT_MINUTES,
+    DEFAULT_SAMPLES, DEFAULT_WINDOW_MS,
+    MetricConfig
+}

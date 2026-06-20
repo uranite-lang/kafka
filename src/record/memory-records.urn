@@ -1,0 +1,317 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/memory-records.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# MemoryRecords wraps a raw byte buffer containing one or more record
+# batches in any Kafka format (magic 0, 1, or 2). Provides iteration
+# over batches and handles format detection based on the magic byte.
+#
+# The buffer format is simply consecutive batches:
+#   For magic 2: baseOffset(8) + batchLength(4) + batch data
+#   For magic 0/1: offset(8) + messageSize(4) + message data
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.memoryrecords
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt
+from record.batch import RecordBatch, MAGIC_VALUE
+from record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
+from record.legacy-batch import LegacyRecordBatch, LOG_OVERHEAD
+
+const I64 BATCH_TYPE_MODERN = 2
+const I64 BATCH_TYPE_LEGACY = 1
+
+public class BatchEntry:
+
+    """
+    A single entry in MemoryRecords representing either a modern
+    RecordBatch or a legacy LegacyRecordBatch. The batchType field
+    indicates which pointer is valid.
+    """
+
+    public I64 batchType
+    public I64 batchAddress
+
+    public function BatchEntry( self, I64 batchType, I64 batchAddress ) -> Void:
+
+        """
+        Parameters:
+            batchType (I64):
+                BATCH_TYPE_MODERN (2) or BATCH_TYPE_LEGACY (1).
+            batchAddress (I64):
+                Address of the RecordBatch or LegacyRecordBatch object.
+        """
+
+        self.batchType = batchType
+        self.batchAddress = batchAddress
+
+public class MemoryRecords:
+
+    """
+    Container for Kafka record data received from fetch responses or
+    prepared for produce requests. Holds a raw byte buffer and provides
+    batch-level iteration with automatic format detection.
+    """
+
+    protect I64 dataAddress
+    protect I64 dataLength
+    protect Boolean ownsData
+    protect I64 batchCount
+    protect I64 batchCapacity
+    protect I64 batchesAddress
+
+    public function MemoryRecords( self, I64 dataAddress, I64 dataLength, Boolean ownsData ) -> Void:
+
+        """
+        Parameters:
+            dataAddress (I64):
+                Base address of the raw record data.
+            dataLength (I64):
+                Total byte length of the record data.
+            ownsData (Boolean):
+                True if this object should free dataAddress on destroy.
+        """
+
+        self.dataAddress = dataAddress
+        self.dataLength = dataLength
+        self.ownsData = ownsData
+        self.batchCount = 0
+        self.batchCapacity = 8
+        self.batchesAddress = alloc( self.batchCapacity * 8 )
+
+    public function parse( self ) -> I64:
+
+        """
+        Parse the raw byte buffer into batches. Detects the magic byte
+        at offset 16 (for modern batches, magic is at byte 16 from the
+        start of the batch: 8 bytes baseOffset + 4 bytes batchLength +
+        4 bytes partitionLeaderEpoch + 1 byte magic) to determine the
+        format of each batch.
+
+        Returns:
+            I64:
+                Number of batches parsed.
+
+        Complexity:
+            Time: O(n) where n is dataLength
+            Space: O(b) where b is number of batches
+        """
+
+        BinaryBuffer buffer = new BinaryBuffer( self.dataLength )
+        I64 copyIndex = 0
+        while copyIndex < self.dataLength:
+            I64 byteValue = readByteAt( self.dataAddress, copyIndex )
+            buffer.putI8( byteValue )
+            copyIndex = copyIndex + 1
+        buffer.flipForReading()
+
+        while buffer.readPos() + 17 <= self.dataLength:
+            I64 batchStartPosition = buffer.readPos()
+            I64 magicByteOffset = batchStartPosition + 16
+            if magicByteOffset >= self.dataLength:
+                buffer.setReadPosition( self.dataLength )
+                return self.batchCount
+
+            I64 magicByte = readByteAt( buffer.address(), magicByteOffset )
+
+            if magicByte == MAGIC_VALUE:
+                RecordBatch batch = new RecordBatch()
+                Boolean valid = batch.decode( buffer )
+                I64 batchPtr = addressof batch
+                self.addBatchEntry( BATCH_TYPE_MODERN, batchPtr )
+            else:
+                I64 savedPosition = buffer.readPos()
+                I64 recordOffset = buffer.getI64()
+                I64 messageSize = buffer.getI32()
+
+                if messageSize <= 0 or buffer.readPos() + messageSize > self.dataLength:
+                    buffer.setReadPosition( self.dataLength )
+                    return self.batchCount
+
+                I64 legacyMagic = magicByte
+                if legacyMagic != MAGIC_V0 and legacyMagic != MAGIC_V1:
+                    buffer.setReadPosition( self.dataLength )
+                    return self.batchCount
+
+                buffer.setReadPosition( savedPosition )
+
+                I64 remainingBytes = self.dataLength - savedPosition
+                LegacyRecordBatch legacyBatch = new LegacyRecordBatch( legacyMagic )
+                legacyBatch.decode( buffer, remainingBytes )
+                I64 legacyPtr = addressof legacyBatch
+                self.addBatchEntry( BATCH_TYPE_LEGACY, legacyPtr )
+
+        buffer.destroy()
+        return self.batchCount
+
+    protect function addBatchEntry( self, I64 batchType, I64 batchAddress ) -> Void:
+
+        """
+        Internal method to add a batch entry, growing the array if needed.
+
+        Parameters:
+            batchType (I64):
+                Batch format type.
+            batchAddress (I64):
+                Address of the batch object.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.batchCount >= self.batchCapacity:
+            I64 newCapacity = self.batchCapacity * 2
+            I64 newBatchesAddress = alloc( newCapacity * 8 )
+            I64 copyIndex = 0
+            while copyIndex < self.batchCount:
+                I64 srcSlot = self.batchesAddress + copyIndex * 8
+                I64 dstSlot = newBatchesAddress + copyIndex * 8
+                I64 entryPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryPtr ) : input( "r" srcSlot ) : clobber()
+                asm volatile "movq $1, ($0)" : output() : input( "r" dstSlot, "r" entryPtr ) : clobber( "memory" )
+                copyIndex = copyIndex + 1
+            dealloc( self.batchesAddress )
+            self.batchesAddress = newBatchesAddress
+            self.batchCapacity = newCapacity
+
+        BatchEntry entry = new BatchEntry( batchType, batchAddress )
+        I64 entryPtr = addressof entry
+        I64 entrySlot = self.batchesAddress + self.batchCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" entrySlot, "r" entryPtr ) : clobber( "memory" )
+        self.batchCount = self.batchCount + 1
+
+    public function getBatchCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of batches parsed.
+        """
+
+        return self.batchCount
+
+    public function getBatchEntry( self, I64 batchIndex ) -> BatchEntry:
+
+        """
+        Retrieve a batch entry by index.
+
+        Parameters:
+            batchIndex (I64):
+                Zero-based index.
+
+        Returns:
+            BatchEntry:
+                The entry at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 entrySlot = self.batchesAddress + batchIndex * 8
+        I64 entryPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" entryPtr ) : input( "r" entrySlot ) : clobber()
+        ?BatchEntry entry = None
+        asm volatile "movq $1, $0" : output( "=r" entry ) : input( "r" entryPtr ) : clobber()
+        return entry
+
+    public function getModernBatch( self, I64 batchIndex ) -> RecordBatch:
+
+        """
+        Retrieve a modern RecordBatch by index. Caller must verify
+        batchType == BATCH_TYPE_MODERN first.
+
+        Parameters:
+            batchIndex (I64):
+                Zero-based batch index.
+
+        Returns:
+            RecordBatch:
+                The modern batch at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        BatchEntry entry = self.getBatchEntry( batchIndex )
+        ?RecordBatch batch = None
+        asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" entry.batchAddress ) : clobber()
+        return batch
+
+    public function getLegacyBatch( self, I64 batchIndex ) -> LegacyRecordBatch:
+
+        """
+        Retrieve a legacy LegacyRecordBatch by index. Caller must verify
+        batchType == BATCH_TYPE_LEGACY first.
+
+        Parameters:
+            batchIndex (I64):
+                Zero-based batch index.
+
+        Returns:
+            LegacyRecordBatch:
+                The legacy batch at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        BatchEntry entry = self.getBatchEntry( batchIndex )
+        ?LegacyRecordBatch batch = None
+        asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" entry.batchAddress ) : clobber()
+        return batch
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate all batch entries, their records, and optionally
+        the raw data buffer.
+
+        Complexity:
+            Time: O(b * r) where b=batches, r=avg records per batch
+            Space: O(1)
+        """
+
+        if self.batchesAddress != 0:
+            I64 batchIndex = 0
+            while batchIndex < self.batchCount:
+                BatchEntry entry = self.getBatchEntry( batchIndex )
+                if entry.batchType == BATCH_TYPE_MODERN:
+                    ?RecordBatch batch = None
+                    asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" entry.batchAddress ) : clobber()
+                    batch.destroy()
+                else:
+                    ?LegacyRecordBatch legacyBatch = None
+                    asm volatile "movq $1, $0" : output( "=r" legacyBatch ) : input( "r" entry.batchAddress ) : clobber()
+                    legacyBatch.destroy()
+                batchIndex = batchIndex + 1
+            dealloc( self.batchesAddress )
+            self.batchesAddress = 0
+
+        if self.ownsData and self.dataAddress != 0:
+            dealloc( self.dataAddress )
+            self.dataAddress = 0
+
+export {
+    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
+    BatchEntry,
+    MemoryRecords
+}

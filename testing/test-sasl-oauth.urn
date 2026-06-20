@@ -1,0 +1,32 @@
+package testing
+
+from sasl.oauth import OAuthBearerMechanism
+from uranite.encoding.binary import readI8
+from uranite.testing.assertions import {
+    assertEqualI64, assertTrue, assertEqualStr
+}
+from uranite.io.console import putsln
+
+public function main() -> I32:
+    putsln( "=== Kafka SASL OAuthBearer Tests ===" )
+
+    OAuthBearerMechanism mechanism = new OAuthBearerMechanism( "my-jwt-token-value" )
+    assertEqualStr( "OAUTHBEARER", mechanism.mechanismName(), "mechanism name OAUTHBEARER" )
+    putsln( "mechanismName OK" )
+
+    I64 authAddress = mechanism.authBytes()
+    I64 authLength = mechanism.authBytesLength()
+    assertTrue( authAddress > 0, "auth bytes address non-zero" )
+    assertTrue( authLength > 0, "auth bytes length positive" )
+    putsln( "authBytes OK" )
+
+    # OAUTHBEARER format: n,,\x01auth=Bearer <token>\x01\x01
+    # Starts with 'n' = 0x6e
+    assertEqualI64( 0x6e, readI8( authAddress, 0 ), "first byte = n" )
+    assertEqualI64( 0x2c, readI8( authAddress, 1 ), "second byte = ," )
+    assertEqualI64( 0x2c, readI8( authAddress, 2 ), "third byte = ," )
+    assertEqualI64( 0x01, readI8( authAddress, 3 ), "fourth byte = 0x01" )
+    putsln( "OAUTHBEARER encoding prefix OK" )
+
+    putsln( "=== All Kafka SASL OAuthBearer Tests Passed ===" )
+    return 0

@@ -1,0 +1,111 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/quota.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Quota represents an upper or lower bound for a metric value.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.quota
+
+public class Quota:
+
+    """
+    A metric quota specifying an upper or lower bound.
+    """
+
+    public I64 bound
+    public Boolean isUpper
+
+    public function Quota( self, I64 bound, Boolean isUpper ) -> Void:
+
+        """
+        Parameters:
+            bound (I64):
+                Threshold value (scaled by 1000 for fixed-point).
+            isUpper (Boolean):
+                True if this is an upper bound, False for lower bound.
+        """
+
+        self.bound = bound
+        self.isUpper = isUpper
+
+    public function isViolated( self, I64 value ) -> Boolean:
+
+        """
+        Check whether a measured value violates this quota.
+
+        Parameters:
+            value (I64):
+                The measured value (scaled by 1000).
+
+        Returns:
+            Boolean:
+                True if the quota is violated.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.isUpper:
+            return value > self.bound
+        return value < self.bound
+
+public function upperBound( I64 bound ) -> Quota:
+
+    """
+    Create an upper-bound quota.
+
+    Parameters:
+        bound (I64):
+            Maximum allowed value.
+
+    Returns:
+        Quota:
+            An upper-bound quota.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    return new Quota( bound, True )
+
+public function lowerBound( I64 bound ) -> Quota:
+
+    """
+    Create a lower-bound quota.
+
+    Parameters:
+        bound (I64):
+            Minimum allowed value.
+
+    Returns:
+        Quota:
+            A lower-bound quota.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    return new Quota( bound, False )
+
+export {
+    Quota,
+    upperBound,
+    lowerBound
+}

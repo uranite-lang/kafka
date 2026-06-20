@@ -1,0 +1,309 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/record/record.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka Record (magic 2) encoding and decoding per KIP-98. Each record
+# within a RecordBatch stores offset delta, timestamp delta, key, value,
+# and headers using variable-length integer encoding for compactness.
+#
+# Record format (variable length):
+#   length: varint           — byte length of remaining fields
+#   attributes: int8         — unused (reserved)
+#   timestampDelta: varlong  — delta from batch first timestamp
+#   offsetDelta: varint      — delta from batch base offset
+#   keyLength: varint        — key byte count (-1 for null)
+#   key: bytes               — key data
+#   valueLength: varint      — value byte count (-1 for null)
+#   value: bytes             — value data
+#   headerCount: varint      — number of headers
+#   headers: [Header]        — key-value pairs
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.record.record
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.encoding.binary import copyBytes
+from uranite.functions.builtin import ptrToString
+
+public class KafkaRecordHeader:
+
+    """
+    A single header within a Kafka record. Headers are key-value pairs
+    where keys are strings and values are opaque byte arrays.
+    """
+
+    public String headerKey
+    public I64 valueAddress
+    public I64 valueLength
+
+    public function KafkaRecordHeader( self, String headerKey, I64 valueAddress, I64 valueLength ) -> Void:
+
+        """
+        Parameters:
+            headerKey (String):
+                The header key name.
+            valueAddress (I64):
+                Base address of the header value bytes.
+            valueLength (I64):
+                Length of the value in bytes (-1 for null).
+        """
+
+        self.headerKey = headerKey
+        self.valueAddress = valueAddress
+        self.valueLength = valueLength
+
+public class KafkaRecord:
+
+    """
+    A single Kafka record (magic 2 format). Stores deltas relative to
+    the containing RecordBatch's base offset and first timestamp.
+    """
+
+    public I64 offsetDelta
+    public I64 timestampDelta
+    public I64 keyAddress
+    public I64 keyLength
+    public I64 valueAddress
+    public I64 valueLength
+    public I64 headerCount
+    public I64 headersAddress
+
+    public function KafkaRecord( self ) -> Void:
+
+        """
+        Construct an empty record. Fields populated by decode or set
+        directly for building.
+        """
+
+        self.offsetDelta = 0
+        self.timestampDelta = 0
+        self.keyAddress = 0
+        self.keyLength = -1
+        self.valueAddress = 0
+        self.valueLength = -1
+        self.headerCount = 0
+        self.headersAddress = 0
+
+    public function sizeInBytes( self ) -> I64:
+
+        """
+        Calculate the encoded byte size of this record (excluding the
+        outer length varint). Used for pre-calculating batch sizes.
+
+        Returns:
+            I64:
+                Encoded size in bytes.
+
+        Complexity:
+            Time: O(h) where h is headerCount
+            Space: O(1)
+        """
+
+        I64 recordSize = 1
+        recordSize = recordSize + varintSize( self.timestampDelta )
+        recordSize = recordSize + varintSize( self.offsetDelta )
+        recordSize = recordSize + varintSize( self.keyLength )
+        if self.keyLength > 0:
+            recordSize = recordSize + self.keyLength
+        recordSize = recordSize + varintSize( self.valueLength )
+        if self.valueLength > 0:
+            recordSize = recordSize + self.valueLength
+        recordSize = recordSize + varintSize( self.headerCount )
+
+        I64 headerIndex = 0
+        while headerIndex < self.headerCount:
+            I64 headerSlot = self.headersAddress + headerIndex * 8
+            I64 headerPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" headerPtr ) : input( "r" headerSlot ) : clobber()
+            ?KafkaRecordHeader header = None
+            asm volatile "movq $1, $0" : output( "=r" header ) : input( "r" headerPtr ) : clobber()
+            I64 headerKeyAddress = stringToPtr( header.headerKey )
+            I64 headerKeyLength = stringLen( header.headerKey )
+            recordSize = recordSize + varintSize( headerKeyLength )
+            recordSize = recordSize + headerKeyLength
+            recordSize = recordSize + varintSize( header.valueLength )
+            if header.valueLength > 0:
+                recordSize = recordSize + header.valueLength
+            headerIndex = headerIndex + 1
+
+        return recordSize
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode this record into the buffer. Writes the length varint
+        followed by all record fields.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer to write the encoded record.
+
+        Complexity:
+            Time: O(k + v + h) where k=key, v=value, h=headers
+            Space: O(1)
+        """
+
+        I64 recordBodySize = self.sizeInBytes()
+        buffer.putVarI32( recordBodySize )
+
+        buffer.putI8( 0 )
+        buffer.putVarI64( self.timestampDelta )
+        buffer.putVarI32( self.offsetDelta )
+
+        buffer.putVarI32( self.keyLength )
+        if self.keyLength > 0:
+            buffer.putBytes( self.keyAddress, self.keyLength )
+
+        buffer.putVarI32( self.valueLength )
+        if self.valueLength > 0:
+            buffer.putBytes( self.valueAddress, self.valueLength )
+
+        buffer.putVarI32( self.headerCount )
+        I64 headerIndex = 0
+        while headerIndex < self.headerCount:
+            I64 headerSlot = self.headersAddress + headerIndex * 8
+            I64 headerPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" headerPtr ) : input( "r" headerSlot ) : clobber()
+            ?KafkaRecordHeader header = None
+            asm volatile "movq $1, $0" : output( "=r" header ) : input( "r" headerPtr ) : clobber()
+
+            I64 headerKeyAddress = stringToPtr( header.headerKey )
+            I64 headerKeyLength = stringLen( header.headerKey )
+            buffer.putVarI32( headerKeyLength )
+            buffer.putBytes( headerKeyAddress, headerKeyLength )
+            buffer.putVarI32( header.valueLength )
+            if header.valueLength > 0:
+                buffer.putBytes( header.valueAddress, header.valueLength )
+            headerIndex = headerIndex + 1
+
+    public function decode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Decode a record from the buffer at the current read position.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded record.
+
+        Complexity:
+            Time: O(k + v + h) where k=key, v=value, h=headers
+            Space: O(k + v + h)
+        """
+
+        I64 recordLength = buffer.getVarI32()
+        I64 attributes = buffer.getI8()
+        self.timestampDelta = buffer.getVarI64()
+        self.offsetDelta = buffer.getVarI32()
+
+        self.keyLength = buffer.getVarI32()
+        if self.keyLength > 0:
+            self.keyAddress = alloc( self.keyLength )
+            buffer.getBytes( self.keyAddress, self.keyLength )
+        else:
+            self.keyAddress = 0
+
+        self.valueLength = buffer.getVarI32()
+        if self.valueLength > 0:
+            self.valueAddress = alloc( self.valueLength )
+            buffer.getBytes( self.valueAddress, self.valueLength )
+        else:
+            self.valueAddress = 0
+
+        self.headerCount = buffer.getVarI32()
+        if self.headerCount > 0:
+            self.headersAddress = alloc( self.headerCount * 8 )
+            I64 headerIndex = 0
+            while headerIndex < self.headerCount:
+                I64 headerKeyLength = buffer.getVarI32()
+                String headerKey = ""
+                if headerKeyLength > 0:
+                    I64 headerKeyBuffer = alloc( headerKeyLength + 1 )
+                    buffer.getBytes( headerKeyBuffer, headerKeyLength )
+                    writeByteAt( headerKeyBuffer, headerKeyLength, 0 )
+                    headerKey = ptrToString( headerKeyBuffer )
+                    dealloc( headerKeyBuffer )
+
+                I64 headerValueLength = buffer.getVarI32()
+                I64 headerValueAddress = 0
+                if headerValueLength > 0:
+                    headerValueAddress = alloc( headerValueLength )
+                    buffer.getBytes( headerValueAddress, headerValueLength )
+
+                KafkaRecordHeader header = new KafkaRecordHeader( headerKey, headerValueAddress, headerValueLength )
+                I64 headerPtr = addressof header
+                I64 headerSlot = self.headersAddress + headerIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" headerSlot, "r" headerPtr ) : clobber( "memory" )
+                headerIndex = headerIndex + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate key, value, and header storage.
+
+        Complexity:
+            Time: O(h) where h is headerCount
+            Space: O(1)
+        """
+
+        if self.keyAddress != 0:
+            dealloc( self.keyAddress )
+            self.keyAddress = 0
+        if self.valueAddress != 0:
+            dealloc( self.valueAddress )
+            self.valueAddress = 0
+        if self.headersAddress != 0:
+            dealloc( self.headersAddress )
+            self.headersAddress = 0
+
+public function varintSize( I64 value ) -> I64:
+
+    """
+    Calculate the number of bytes needed to encode a signed value
+    as a zig-zag varint.
+
+    Parameters:
+        value (I64):
+            The signed value to measure.
+
+    Returns:
+        I64:
+            Number of bytes needed (1-10).
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 zigzag = ( value << 1 ) ^ ( value >> 63 )
+    if zigzag < 0:
+        return 10
+    if zigzag < 128:
+        return 1
+    if zigzag < 16384:
+        return 2
+    if zigzag < 2097152:
+        return 3
+    if zigzag < 268435456:
+        return 4
+    return 5
+
+export {
+    KafkaRecordHeader,
+    KafkaRecord,
+    varintSize
+}

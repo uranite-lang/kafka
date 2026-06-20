@@ -1,0 +1,566 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/consumer/fetcher.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Fetcher sends FetchRequests to partition leaders and collects
+# ConsumerRecords from responses. Handles offset-out-of-range
+# auto-reset, decompression dispatch, and position tracking.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.consumer.fetcher
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import readByteAt
+from client import KafkaClient
+from connection import BrokerConnection
+from cluster import ClusterMetadata
+from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
+from protocol.api import API_FETCH, API_LIST_OFFSETS
+from protocol.header import readResponseHeader
+from protocol.fetch import FetchRequest, FetchResponse
+from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsResponse
+from record.memory-records import MemoryRecords, BatchEntry
+from record.batch import RecordBatch
+from record.record import KafkaRecord
+from record.legacy-batch import LegacyRecordBatch
+from record.legacy-record import LegacyRecord
+
+const I64 MAX_FETCHED_RECORDS = 4096
+const I64 DEFAULT_FETCH_MIN_BYTES = 1
+const I64 DEFAULT_FETCH_MAX_BYTES = 52428800
+const I64 DEFAULT_FETCH_MAX_WAIT_MS = 500
+const I64 DEFAULT_MAX_PARTITION_FETCH_BYTES = 1048576
+
+public class ConsumerRecord:
+
+    """
+    A single fetched record with topic, partition, offset, timestamp,
+    key, and value. Holds raw memory addresses for key and value data
+    — zero-copy from fetch response buffer.
+    """
+
+    public String topicName
+    public I64 partitionIndex
+    public I64 offset
+    public I64 timestamp
+    public I64 keyAddress
+    public I64 keyLength
+    public I64 valueAddress
+    public I64 valueLength
+    public I64 serializedKeySize
+    public I64 serializedValueSize
+
+    public function ConsumerRecord( self, String topicName, I64 partitionIndex, I64 offset, I64 timestamp, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Source topic.
+            partitionIndex (I64):
+                Source partition.
+            offset (I64):
+                Record offset.
+            timestamp (I64):
+                Record timestamp.
+            keyAddress (I64):
+                Address of key bytes.
+            keyLength (I64):
+                Key length (-1 for null).
+            valueAddress (I64):
+                Address of value bytes.
+            valueLength (I64):
+                Value length (-1 for null).
+        """
+
+        self.topicName = topicName
+        self.partitionIndex = partitionIndex
+        self.offset = offset
+        self.timestamp = timestamp
+        self.keyAddress = keyAddress
+        self.keyLength = keyLength
+        self.valueAddress = valueAddress
+        self.valueLength = valueLength
+        self.serializedKeySize = keyLength
+        self.serializedValueSize = valueLength
+
+public class FetchedRecords:
+
+    """
+    Buffer of fetched ConsumerRecords from one poll cycle.
+    """
+
+    protect I64 recordCount
+    protect I64 recordCapacity
+    protect I64 recordsAddress
+
+    public function FetchedRecords( self ) -> Void:
+
+        """
+        Initialize with empty record buffer.
+        """
+
+        self.recordCount = 0
+        self.recordCapacity = 256
+        self.recordsAddress = alloc( self.recordCapacity * 8 )
+
+    public function addRecord( self, ConsumerRecord record ) -> Void:
+
+        """
+        Add a record to the buffer.
+
+        Parameters:
+            record (ConsumerRecord):
+                Record to add.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        if self.recordCount >= self.recordCapacity:
+            I64 newCapacity = self.recordCapacity * 2
+            I64 newRecordsAddress = alloc( newCapacity * 8 )
+            copyBytes( self.recordsAddress, 0, newRecordsAddress, 0, self.recordCount * 8 )
+            dealloc( self.recordsAddress )
+            self.recordsAddress = newRecordsAddress
+            self.recordCapacity = newCapacity
+
+        I64 recordPtr = addressof record
+        I64 slot = self.recordsAddress + self.recordCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" recordPtr ) : clobber( "memory" )
+        self.recordCount = self.recordCount + 1
+
+    public function count( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of records.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.recordCount
+
+    public function getRecord( self, I64 recordIndex ) -> ConsumerRecord:
+
+        """
+        Get a record by index.
+
+        Parameters:
+            recordIndex (I64):
+                Zero-based index.
+
+        Returns:
+            ConsumerRecord:
+                Record at index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.recordsAddress + recordIndex * 8
+        I64 recordPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" recordPtr ) : input( "r" slot ) : clobber()
+        ?ConsumerRecord record = None
+        asm volatile "movq $1, $0" : output( "=r" record ) : input( "r" recordPtr ) : clobber()
+        return record
+
+    public function clear( self ) -> Void:
+
+        """
+        Reset record count without freeing memory.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.recordCount = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.recordsAddress != 0:
+            dealloc( self.recordsAddress )
+            self.recordsAddress = 0
+
+public class Fetcher:
+
+    """
+    Sends FetchRequests to broker leaders for assigned partitions,
+    parses responses into ConsumerRecords, and handles offset
+    resets for out-of-range errors.
+    """
+
+    protect KafkaClient client
+    protect SubscriptionState subscription
+    protect I64 fetchMinBytes
+    protect I64 fetchMaxBytes
+    protect I64 fetchMaxWaitMs
+    protect I64 maxPartitionFetchBytes
+    protect FetchedRecords pendingRecords
+
+    public function Fetcher( self, KafkaClient client, SubscriptionState subscription ) -> Void:
+
+        """
+        Parameters:
+            client (KafkaClient):
+                Client for broker connections.
+            subscription (SubscriptionState):
+                Consumer subscription state.
+        """
+
+        self.client = client
+        self.subscription = subscription
+        self.fetchMinBytes = DEFAULT_FETCH_MIN_BYTES
+        self.fetchMaxBytes = DEFAULT_FETCH_MAX_BYTES
+        self.fetchMaxWaitMs = DEFAULT_FETCH_MAX_WAIT_MS
+        self.maxPartitionFetchBytes = DEFAULT_MAX_PARTITION_FETCH_BYTES
+        self.pendingRecords = new FetchedRecords()
+
+    public function setFetchMinBytes( self, I64 fetchMinBytes ) -> Void:
+
+        """
+        Parameters:
+            fetchMinBytes (I64):
+                Minimum bytes to accumulate before responding.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetchMinBytes = fetchMinBytes
+
+    public function setFetchMaxBytes( self, I64 fetchMaxBytes ) -> Void:
+
+        """
+        Parameters:
+            fetchMaxBytes (I64):
+                Maximum total response bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetchMaxBytes = fetchMaxBytes
+
+    public function setFetchMaxWaitMs( self, I64 fetchMaxWaitMs ) -> Void:
+
+        """
+        Parameters:
+            fetchMaxWaitMs (I64):
+                Maximum time broker waits for min bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.fetchMaxWaitMs = fetchMaxWaitMs
+
+    public function fetchRecords( self ) -> FetchedRecords:
+
+        """
+        Send fetch requests for all assigned partitions that have
+        valid positions and are not paused. Parse responses and
+        return collected records.
+
+        Returns:
+            FetchedRecords:
+                Fetched records from this cycle.
+
+        Complexity:
+            Time: O(p * network + r) where p=partitions, r=records
+            Space: O(r)
+        """
+
+        self.pendingRecords.clear()
+
+        I64 partitionCount = self.subscription.getAssignedPartitionCount()
+        I64 partitionIndex = 0
+
+        while partitionIndex < partitionCount:
+            TopicPartitionState partitionState = self.subscription.getAssignedPartition( partitionIndex )
+
+            if not partitionState.paused and partitionState.hasValidPosition():
+                self.fetchPartition( partitionState )
+
+            partitionIndex = partitionIndex + 1
+
+        return self.pendingRecords
+
+    protect function fetchPartition( self, TopicPartitionState partitionState ) -> Void:
+
+        """
+        Send a FetchRequest for a single partition and parse the
+        response into ConsumerRecords.
+
+        Parameters:
+            partitionState (TopicPartitionState):
+                Partition to fetch from.
+
+        Complexity:
+            Time: O(network + r) where r is records in response
+            Space: O(r)
+        """
+
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+        I64 leaderId = clusterMetadata.leaderForPartition( partitionState.topicName, partitionState.partitionIndex )
+        if leaderId < 0:
+            return
+
+        ?BrokerConnection connection = self.client.connectionForBroker( leaderId )
+        if connection is None:
+            return
+
+        BinaryBuffer requestBody = new BinaryBuffer( 512 )
+        FetchRequest fetchRequest = new FetchRequest( 4, -1, self.fetchMaxWaitMs, self.fetchMinBytes, self.fetchMaxBytes )
+        fetchRequest.addPartition( partitionState.topicName, partitionState.partitionIndex, partitionState.position, self.maxPartitionFetchBytes )
+        fetchRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return
+
+        readResponseHeader( responseBuffer, 0 )
+        FetchResponse fetchResponse = new FetchResponse( 4 )
+        fetchResponse.decode( responseBuffer, 0 )
+
+        if fetchResponse.topicCount > 0:
+            I64 topicIdx = 0
+            while topicIdx < fetchResponse.topicCount:
+                I64 partCount = fetchResponse.getTopicResponse( topicIdx ).partitionCount
+                I64 partIdx = 0
+                while partIdx < partCount:
+                    I64 errorCode = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).errorCode
+                    I64 highWatermark = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).highWatermark
+
+                    if errorCode == 0:
+                        partitionState.highWatermark = highWatermark
+                        I64 recordsAddress = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsAddress
+                        I64 recordsLength = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsLength
+
+                        if recordsLength > 0:
+                            self.parseRecords( partitionState, recordsAddress, recordsLength )
+                    else:
+                        if errorCode == 1:
+                            self.handleOffsetOutOfRange( partitionState )
+
+                    partIdx = partIdx + 1
+                topicIdx = topicIdx + 1
+
+        responseBuffer.destroy()
+
+    protect function parseRecords( self, TopicPartitionState partitionState, I64 recordsAddress, I64 recordsLength ) -> Void:
+
+        """
+        Parse raw record data into ConsumerRecords and advance
+        the partition position.
+
+        Parameters:
+            partitionState (TopicPartitionState):
+                Partition being fetched.
+            recordsAddress (I64):
+                Address of raw record bytes.
+            recordsLength (I64):
+                Length of record data.
+
+        Complexity:
+            Time: O(r) where r is number of records
+            Space: O(r)
+        """
+
+        MemoryRecords memoryRecords = new MemoryRecords( recordsAddress, recordsLength )
+        memoryRecords.parse()
+
+        I64 highestOffset = partitionState.position
+        I64 batchIndex = 0
+
+        while batchIndex < memoryRecords.batchCount:
+            BatchEntry batchEntry = memoryRecords.getBatch( batchIndex )
+
+            if batchEntry.batchType == 2:
+                ?RecordBatch batch = None
+                asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchEntry.batchAddress ) : clobber()
+                I64 recordIndex = 0
+                while recordIndex < batch.recordCount:
+                    KafkaRecord record = batch.getRecord( recordIndex )
+                    I64 absoluteOffset = batch.baseOffset + record.offsetDelta
+                    I64 absoluteTimestamp = batch.firstTimestamp + record.timestampDelta
+
+                    if absoluteOffset >= partitionState.position:
+                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, absoluteOffset, absoluteTimestamp, record.keyAddress, record.keyLength, record.valueAddress, record.valueLength )
+                        self.pendingRecords.addRecord( consumerRecord )
+
+                        if absoluteOffset >= highestOffset:
+                            highestOffset = absoluteOffset + 1
+
+                    recordIndex = recordIndex + 1
+            else:
+                ?LegacyRecordBatch legacyBatch = None
+                asm volatile "movq $1, $0" : output( "=r" legacyBatch ) : input( "r" batchEntry.batchAddress ) : clobber()
+                I64 recordIndex = 0
+                while recordIndex < legacyBatch.recordCount:
+                    LegacyRecord legacyRecord = legacyBatch.getRecord( recordIndex )
+                    I64 recordOffset = legacyBatch.getOffset( recordIndex )
+
+                    if recordOffset >= partitionState.position:
+                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, recordOffset, legacyRecord.timestamp, legacyRecord.keyAddress, legacyRecord.keyLength, legacyRecord.valueAddress, legacyRecord.valueLength )
+                        self.pendingRecords.addRecord( consumerRecord )
+
+                        if recordOffset >= highestOffset:
+                            highestOffset = recordOffset + 1
+
+                    recordIndex = recordIndex + 1
+
+            batchIndex = batchIndex + 1
+
+        partitionState.position = highestOffset
+
+    protect function handleOffsetOutOfRange( self, TopicPartitionState partitionState ) -> Void:
+
+        """
+        Reset the partition position using the configured reset
+        strategy when an OFFSET_OUT_OF_RANGE error occurs.
+
+        Parameters:
+            partitionState (TopicPartitionState):
+                Partition needing reset.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        I64 resetStrategy = partitionState.resetStrategy
+        if resetStrategy == OFFSET_RESET_EARLIEST:
+            self.resetToOffset( partitionState, -2 )
+        else:
+            if resetStrategy == OFFSET_RESET_LATEST:
+                self.resetToOffset( partitionState, -1 )
+
+    protect function resetToOffset( self, TopicPartitionState partitionState, I64 timestampTarget ) -> Void:
+
+        """
+        Use ListOffsets to resolve earliest/latest offset and seek.
+
+        Parameters:
+            partitionState (TopicPartitionState):
+                Partition to reset.
+            timestampTarget (I64):
+                -1 for latest, -2 for earliest.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+        I64 leaderId = clusterMetadata.leaderForPartition( partitionState.topicName, partitionState.partitionIndex )
+        if leaderId < 0:
+            return
+
+        ?BrokerConnection connection = self.client.connectionForBroker( leaderId )
+        if connection is None:
+            return
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        ListOffsetsRequest listRequest = new ListOffsetsRequest( 1, -1 )
+        ListOffsetsTopic listTopic = new ListOffsetsTopic( partitionState.topicName )
+        ListOffsetsPartition listPartition = new ListOffsetsPartition( partitionState.partitionIndex, timestampTarget )
+        listTopic.addPartition( listPartition )
+        listRequest.addTopic( listTopic )
+        listRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_LIST_OFFSETS, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return
+
+        readResponseHeader( responseBuffer, 0 )
+        ListOffsetsResponse listResponse = new ListOffsetsResponse( 1 )
+        listResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if listResponse.topicCount > 0:
+            I64 resolvedOffset = listResponse.getTopicResponse( 0 ).getPartitionResponse( 0 ).offset
+            if resolvedOffset >= 0:
+                partitionState.seekTo( resolvedOffset )
+
+    public function resetPartitionsNeedingReset( self ) -> Void:
+
+        """
+        Find all partitions needing position reset and resolve them
+        via ListOffsets.
+
+        Complexity:
+            Time: O(p * network) where p is partitions needing reset
+            Space: O(1)
+        """
+
+        I64 partitionCount = self.subscription.getAssignedPartitionCount()
+        I64 partitionIndex = 0
+
+        while partitionIndex < partitionCount:
+            TopicPartitionState partitionState = self.subscription.getAssignedPartition( partitionIndex )
+            if partitionState.needsPositionReset:
+                if partitionState.resetStrategy == OFFSET_RESET_EARLIEST:
+                    self.resetToOffset( partitionState, -2 )
+                else:
+                    self.resetToOffset( partitionState, -1 )
+            partitionIndex = partitionIndex + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release fetcher resources.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.pendingRecords.destroy()
+
+export {
+    ConsumerRecord, FetchedRecords, Fetcher
+}

@@ -1,0 +1,171 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/oauth.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# SASL OAUTHBEARER mechanism per RFC 7628. Sends an OAuth 2.0 bearer
+# token as authentication credentials. The token must be obtained
+# externally (e.g., from an OAuth token endpoint) before authentication.
+#
+# Message format:
+#   n,,\x01auth=Bearer <token>\x01\x01
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.sasl.oauth
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
+from uranite.encoding.binary import copyBytes
+from sasl.mechanism import SaslMechanism
+
+public class OAuthBearerMechanism implements SaslMechanism:
+
+    """
+    SASL OAUTHBEARER mechanism. Constructs the GS2 framing with the
+    bearer token for Kafka broker authentication.
+    """
+
+    protect String oauthToken
+    protect I64 messageAddress
+    protect I64 messageLength
+    protect Boolean completed
+
+    public function OAuthBearerMechanism( self, String oauthToken ) -> Void:
+
+        """
+        Construct an OAUTHBEARER mechanism with the given token.
+
+        Parameters:
+            oauthToken (String):
+                The OAuth 2.0 bearer token.
+        """
+
+        self.oauthToken = oauthToken
+        self.completed = False
+
+        I64 tokenAddress = stringToPtr( oauthToken )
+        I64 tokenLength = stringLen( oauthToken )
+
+        I64 prefixLength = 15
+        self.messageLength = 3 + 1 + prefixLength + tokenLength + 1 + 1
+        self.messageAddress = alloc( self.messageLength )
+
+        writeByteAt( self.messageAddress, 0, 110 )
+        writeByteAt( self.messageAddress, 1, 44 )
+        writeByteAt( self.messageAddress, 2, 44 )
+        writeByteAt( self.messageAddress, 3, 1 )
+
+        I64 authPrefix = alloc( prefixLength )
+        writeByteAt( authPrefix, 0, 97 )
+        writeByteAt( authPrefix, 1, 117 )
+        writeByteAt( authPrefix, 2, 116 )
+        writeByteAt( authPrefix, 3, 104 )
+        writeByteAt( authPrefix, 4, 61 )
+        writeByteAt( authPrefix, 5, 66 )
+        writeByteAt( authPrefix, 6, 101 )
+        writeByteAt( authPrefix, 7, 97 )
+        writeByteAt( authPrefix, 8, 114 )
+        writeByteAt( authPrefix, 9, 101 )
+        writeByteAt( authPrefix, 10, 114 )
+        writeByteAt( authPrefix, 11, 32 )
+        copyBytes( authPrefix, 0, self.messageAddress, 4, 12 )
+        dealloc( authPrefix )
+
+        copyBytes( tokenAddress, 0, self.messageAddress, 16, tokenLength )
+
+        writeByteAt( self.messageAddress, 16 + tokenLength, 1 )
+        writeByteAt( self.messageAddress, 17 + tokenLength, 1 )
+        self.messageLength = 18 + tokenLength
+
+    public function mechanismName( self ) -> String:
+
+        """
+        Returns:
+            String:
+                "OAUTHBEARER"
+        """
+
+        return "OAUTHBEARER"
+
+    public function authBytes( self ) -> I64:
+
+        """
+        Return the pre-built OAUTHBEARER message.
+
+        Returns:
+            I64:
+                Base address of the authentication bytes.
+        """
+
+        return self.messageAddress
+
+    public function authBytesLength( self ) -> I64:
+
+        """
+        Return the length of the authentication message.
+
+        Returns:
+            I64:
+                Message length in bytes.
+        """
+
+        return self.messageLength
+
+    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's OAUTHBEARER response.
+
+        Parameters:
+            serverBytesAddress (I64):
+                Base address of the server response.
+            serverBytesLength (I64):
+                Length of the server response.
+
+        Returns:
+            Boolean:
+                True (single-step mechanism).
+        """
+
+        self.completed = True
+        return True
+
+    public function isComplete( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True after receive() has been called.
+        """
+
+        return self.completed
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate the authentication message.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.messageAddress != 0:
+            dealloc( self.messageAddress )
+            self.messageAddress = 0
+
+export {
+    OAuthBearerMechanism
+}

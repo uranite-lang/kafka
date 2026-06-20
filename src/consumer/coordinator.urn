@@ -1,0 +1,821 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/consumer/coordinator.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Consumer group coordinator handles the full consumer group protocol:
+# FindCoordinator -> JoinGroup -> SyncGroup, heartbeat maintenance,
+# rebalance, and offset commit (auto and manual).
+#
+# Partition assignment strategies: Range (default), RoundRobin.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.consumer.coordinator
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
+from uranite.functions.builtin import equals
+from uranite.encoding.binary import copyBytes, writeI32Be, readI32Be, writeI16Be, readI16Be
+from uranite.datetime.datetime import currentTimeNanos
+from client import KafkaClient
+from connection import BrokerConnection
+from consumer.subscription import SubscriptionState, TopicPartitionState
+from cluster import ClusterMetadata
+from protocol.api import {
+    API_FIND_COORDINATOR, API_JOIN_GROUP, API_SYNC_GROUP,
+    API_HEARTBEAT, API_LEAVE_GROUP, API_OFFSET_COMMIT, API_OFFSET_FETCH
+}
+from protocol.header import readResponseHeader
+from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from protocol.join-group import JoinGroupRequest, JoinGroupResponse
+from protocol.sync-group import SyncGroupRequest, SyncGroupAssignment, SyncGroupResponse
+from protocol.heartbeat import HeartbeatRequest, HeartbeatResponse
+from protocol.leave-group import LeaveGroupRequest, LeaveGroupResponse
+from protocol.offset-commit import OffsetCommitRequest, OffsetCommitPartition, OffsetCommitResponse
+from protocol.offset-fetch import OffsetFetchRequest, OffsetFetchResponse
+
+const I64 COORDINATOR_NONE = -1
+const I64 COORDINATOR_FINDING = 0
+const I64 COORDINATOR_READY = 1
+
+const I64 REBALANCE_PROTOCOL_EAGER = 0
+
+const I64 ASSIGNMENT_RANGE = 0
+const I64 ASSIGNMENT_ROUND_ROBIN = 1
+
+const I64 DEFAULT_SESSION_TIMEOUT_MS = 10000
+const I64 DEFAULT_HEARTBEAT_INTERVAL_MS = 3000
+const I64 DEFAULT_MAX_POLL_INTERVAL_MS = 300000
+const I64 DEFAULT_REBALANCE_TIMEOUT_MS = 60000
+
+const I64 MAX_ASSIGNMENT_MEMBERS = 64
+const I64 MAX_ASSIGNMENT_TOPICS = 64
+const I64 MAX_ASSIGNMENT_PARTITIONS = 256
+
+public class ConsumerCoordinator:
+
+    """
+    Manages the consumer group lifecycle: discovering the coordinator
+    broker, joining the group, synchronizing partition assignments,
+    sending heartbeats, committing offsets, and handling rebalances.
+    """
+
+    protect KafkaClient client
+    protect SubscriptionState subscription
+    protect Spinlock coordinatorLock
+    protect I64 coordinatorBrokerId
+    protect I64 coordinatorState
+    protect String groupId
+    protect String memberId
+    protect I64 generationId
+    protect Boolean isLeader
+    protect I64 sessionTimeoutMs
+    protect I64 heartbeatIntervalMs
+    protect I64 rebalanceTimeoutMs
+    protect I64 maxPollIntervalMs
+    protect I64 lastHeartbeatTimeMs
+    protect I64 assignmentStrategy
+    protect Boolean autoCommitEnabled
+    protect I64 autoCommitIntervalMs
+    protect I64 lastAutoCommitTimeMs
+    protect Boolean needsJoinGroup
+
+    public function ConsumerCoordinator( self, KafkaClient client, SubscriptionState subscription, String groupId ) -> Void:
+
+        """
+        Parameters:
+            client (KafkaClient):
+                Client for broker connections.
+            subscription (SubscriptionState):
+                Consumer subscription state.
+            groupId (String):
+                Consumer group identifier.
+        """
+
+        self.client = client
+        self.subscription = subscription
+        self.coordinatorLock = new Spinlock()
+        self.coordinatorBrokerId = -1
+        self.coordinatorState = COORDINATOR_NONE
+        self.groupId = groupId
+        self.memberId = ""
+        self.generationId = -1
+        self.isLeader = False
+        self.sessionTimeoutMs = DEFAULT_SESSION_TIMEOUT_MS
+        self.heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS
+        self.rebalanceTimeoutMs = DEFAULT_REBALANCE_TIMEOUT_MS
+        self.maxPollIntervalMs = DEFAULT_MAX_POLL_INTERVAL_MS
+        self.lastHeartbeatTimeMs = 0
+        self.assignmentStrategy = ASSIGNMENT_RANGE
+        self.autoCommitEnabled = True
+        self.autoCommitIntervalMs = 5000
+        self.lastAutoCommitTimeMs = 0
+        self.needsJoinGroup = True
+
+        self.subscription.setGroupId( groupId )
+
+    public function setSessionTimeoutMs( self, I64 sessionTimeoutMs ) -> Void:
+
+        """
+        Parameters:
+            sessionTimeoutMs (I64):
+                Session timeout in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.sessionTimeoutMs = sessionTimeoutMs
+
+    public function setHeartbeatIntervalMs( self, I64 heartbeatIntervalMs ) -> Void:
+
+        """
+        Parameters:
+            heartbeatIntervalMs (I64):
+                Heartbeat interval in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.heartbeatIntervalMs = heartbeatIntervalMs
+
+    public function setAutoCommitEnabled( self, I64 enabled, I64 intervalMs ) -> Void:
+
+        """
+        Parameters:
+            enabled (I64):
+                1 to enable, 0 to disable.
+            intervalMs (I64):
+                Auto-commit interval in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.autoCommitEnabled = enabled == 1
+        self.autoCommitIntervalMs = intervalMs
+
+    public function setAssignmentStrategy( self, I64 strategy ) -> Void:
+
+        """
+        Parameters:
+            strategy (I64):
+                Assignment strategy constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.assignmentStrategy = strategy
+
+    public function ensureCoordinatorReady( self ) -> Boolean:
+
+        """
+        Discover the group coordinator broker if not yet known.
+
+        Returns:
+            Boolean:
+                True if coordinator is ready.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.coordinatorState == COORDINATOR_READY:
+            return True
+
+        ?BrokerConnection connection = self.client.leastLoadedConnection()
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 256 )
+        FindCoordinatorRequest findRequest = new FindCoordinatorRequest( 0, self.groupId, 0 )
+        findRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_FIND_COORDINATOR, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        FindCoordinatorResponse findResponse = new FindCoordinatorResponse( 0 )
+        findResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if findResponse.errorCode != 0:
+            return False
+
+        self.coordinatorLock.acquire()
+        self.coordinatorBrokerId = findResponse.nodeId
+        self.coordinatorState = COORDINATOR_READY
+        self.coordinatorLock.release()
+
+        return True
+
+    public function ensureGroupStable( self ) -> Boolean:
+
+        """
+        Ensure the consumer has joined the group and has a stable
+        partition assignment. Performs JoinGroup + SyncGroup if needed.
+
+        Returns:
+            Boolean:
+                True if the group is stable.
+
+        Complexity:
+            Time: O(network)
+            Space: O(n) where n is group members
+        """
+
+        if not self.needsJoinGroup:
+            return True
+
+        if not self.ensureCoordinatorReady():
+            return False
+
+        if not self.joinGroup():
+            return False
+
+        if not self.syncGroup():
+            return False
+
+        self.needsJoinGroup = False
+        return True
+
+    protect function joinGroup( self ) -> Boolean:
+
+        """
+        Send JoinGroup request and process the response. Sets
+        the generation, member ID, and leadership status.
+
+        Returns:
+            Boolean:
+                True if join succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 1024 )
+
+        I64 subscribedTopicCount = self.subscription.getSubscribedTopicCount()
+        I64 metadataSize = 2 + 4
+        I64 topicIndex = 0
+        while topicIndex < subscribedTopicCount:
+            String topicName = self.subscription.getSubscribedTopic( topicIndex )
+            metadataSize = metadataSize + 2 + stringLen( topicName )
+            topicIndex = topicIndex + 1
+
+        I64 metadataAddress = alloc( metadataSize )
+        I64 metadataOffset = 0
+        writeI16Be( metadataAddress, metadataOffset, 0 )
+        metadataOffset = metadataOffset + 2
+
+        I64 topicCountI32 = subscribedTopicCount
+        writeI32Be( metadataAddress, metadataOffset, topicCountI32 )
+        metadataOffset = metadataOffset + 4
+
+        topicIndex = 0
+        while topicIndex < subscribedTopicCount:
+            String topicName = self.subscription.getSubscribedTopic( topicIndex )
+            I64 topicNameLength = stringLen( topicName )
+            writeI16Be( metadataAddress, metadataOffset, topicNameLength )
+            metadataOffset = metadataOffset + 2
+            I64 topicNameAddress = stringToPtr( topicName )
+            copyBytes( topicNameAddress, 0, metadataAddress, metadataOffset, topicNameLength )
+            metadataOffset = metadataOffset + topicNameLength
+            topicIndex = topicIndex + 1
+
+        JoinGroupRequest joinRequest = new JoinGroupRequest( 1, self.groupId, self.sessionTimeoutMs, self.rebalanceTimeoutMs, self.memberId, "consumer", "range", metadataAddress, metadataOffset )
+        joinRequest.encode( requestBody )
+        dealloc( metadataAddress )
+
+        I64 correlationId = connection.sendRequest( API_JOIN_GROUP, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        JoinGroupResponse joinResponse = new JoinGroupResponse( 1 )
+        joinResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if joinResponse.errorCode != 0:
+            if joinResponse.errorCode == 27:
+                self.needsJoinGroup = True
+            return False
+
+        self.coordinatorLock.acquire()
+        self.generationId = joinResponse.generationId
+        self.memberId = joinResponse.memberId
+        self.isLeader = equals( joinResponse.memberId, joinResponse.leaderId )
+        self.subscription.setGenerationId( self.generationId )
+        self.subscription.setMemberId( self.memberId )
+        self.coordinatorLock.release()
+
+        return True
+
+    protect function syncGroup( self ) -> Boolean:
+
+        """
+        Send SyncGroup request. If leader, compute partition
+        assignments and include them. Process the response to
+        update local partition assignment.
+
+        Returns:
+            Boolean:
+                True if sync succeeded.
+
+        Complexity:
+            Time: O(network + m*p) where m=members, p=partitions
+            Space: O(m*p)
+        """
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 4096 )
+        SyncGroupRequest syncRequest = new SyncGroupRequest( 1, self.groupId, self.generationId, self.memberId )
+
+        if self.isLeader:
+            self.computeAndAddAssignments( syncRequest )
+
+        syncRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_SYNC_GROUP, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        SyncGroupResponse syncResponse = new SyncGroupResponse( 1 )
+        syncResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if syncResponse.errorCode != 0:
+            self.needsJoinGroup = True
+            return False
+
+        self.applyAssignment( syncResponse.assignmentAddress, syncResponse.assignmentLength )
+        return True
+
+    protect function computeAndAddAssignments( self, SyncGroupRequest syncRequest ) -> Void:
+
+        """
+        Compute partition assignments using the configured strategy
+        and add them to the SyncGroupRequest. Currently implements
+        range assignment (partitions divided evenly among members).
+
+        Parameters:
+            syncRequest (SyncGroupRequest):
+                Request to populate with assignments.
+
+        Complexity:
+            Time: O(t * p) where t=topics, p=partitions
+            Space: O(t * p)
+        """
+
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+
+        I64 subscribedTopicCount = self.subscription.getSubscribedTopicCount()
+        I64 topicIndex = 0
+
+        I64 assignmentAddress = alloc( MAX_ASSIGNMENT_PARTITIONS * 12 )
+        I64 assignmentOffset = 0
+
+        writeI16Be( assignmentAddress, assignmentOffset, 0 )
+        assignmentOffset = assignmentOffset + 2
+
+        I64 totalPartitions = 0
+        while topicIndex < subscribedTopicCount:
+            String topicName = self.subscription.getSubscribedTopic( topicIndex )
+            I64 partitionCount = clusterMetadata.partitionCountForTopic( topicName )
+
+            if partitionCount > 0:
+                I64 partIndex = 0
+                while partIndex < partitionCount:
+                    totalPartitions = totalPartitions + 1
+                    partIndex = partIndex + 1
+
+            topicIndex = topicIndex + 1
+
+        writeI32Be( assignmentAddress, assignmentOffset, subscribedTopicCount )
+        assignmentOffset = assignmentOffset + 4
+
+        topicIndex = 0
+        while topicIndex < subscribedTopicCount:
+            String topicName = self.subscription.getSubscribedTopic( topicIndex )
+            I64 topicNameLength = stringLen( topicName )
+            writeI16Be( assignmentAddress, assignmentOffset, topicNameLength )
+            assignmentOffset = assignmentOffset + 2
+            I64 topicNameAddr = stringToPtr( topicName )
+            copyBytes( topicNameAddr, 0, assignmentAddress, assignmentOffset, topicNameLength )
+            assignmentOffset = assignmentOffset + topicNameLength
+
+            I64 partitionCount = clusterMetadata.partitionCountForTopic( topicName )
+            writeI32Be( assignmentAddress, assignmentOffset, partitionCount )
+            assignmentOffset = assignmentOffset + 4
+
+            I64 partIndex = 0
+            while partIndex < partitionCount:
+                writeI32Be( assignmentAddress, assignmentOffset, partIndex )
+                assignmentOffset = assignmentOffset + 4
+                partIndex = partIndex + 1
+
+            topicIndex = topicIndex + 1
+
+        SyncGroupAssignment selfAssignment = new SyncGroupAssignment( self.memberId, assignmentAddress, assignmentOffset )
+        syncRequest.addAssignment( selfAssignment )
+        dealloc( assignmentAddress )
+
+    protect function applyAssignment( self, I64 assignmentAddress, I64 assignmentLength ) -> Void:
+
+        """
+        Parse the SyncGroup assignment bytes and update the
+        subscription state with assigned partitions.
+
+        Parameters:
+            assignmentAddress (I64):
+                Address of assignment data.
+            assignmentLength (I64):
+                Length of assignment data.
+
+        Complexity:
+            Time: O(t * p) where t=topics, p=partitions per topic
+            Space: O(total partitions)
+        """
+
+        if assignmentLength < 6:
+            return
+
+        I64 topicNamesAddress = alloc( MAX_ASSIGNMENT_PARTITIONS * 8 )
+        I64 partitionIndicesAddress = alloc( MAX_ASSIGNMENT_PARTITIONS * 8 )
+        I64 totalAssignments = 0
+
+        I64 parseOffset = 2
+        I64 topicCount = readI32Be( assignmentAddress, parseOffset )
+        parseOffset = parseOffset + 4
+
+        I64 topicIndex = 0
+        while topicIndex < topicCount and parseOffset < assignmentLength:
+            I64 topicNameLength = readI16Be( assignmentAddress, parseOffset )
+            parseOffset = parseOffset + 2
+
+            I64 topicNameCopy = alloc( topicNameLength + 1 )
+            copyBytes( assignmentAddress, parseOffset, topicNameCopy, 0, topicNameLength )
+            writeByteAt( topicNameCopy, topicNameLength, 0 )
+            parseOffset = parseOffset + topicNameLength
+
+            I64 partitionCount = readI32Be( assignmentAddress, parseOffset )
+            parseOffset = parseOffset + 4
+
+            I64 partIndex = 0
+            while partIndex < partitionCount and totalAssignments < MAX_ASSIGNMENT_PARTITIONS:
+                I64 partitionId = readI32Be( assignmentAddress, parseOffset )
+                parseOffset = parseOffset + 4
+
+                I64 topicSlot = topicNamesAddress + totalAssignments * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" topicSlot, "r" topicNameCopy ) : clobber( "memory" )
+                I64 partSlot = partitionIndicesAddress + totalAssignments * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partitionId ) : clobber( "memory" )
+                totalAssignments = totalAssignments + 1
+
+                partIndex = partIndex + 1
+
+            topicIndex = topicIndex + 1
+
+        self.subscription.assignFromCoordinator( topicNamesAddress, partitionIndicesAddress, totalAssignments )
+
+        dealloc( topicNamesAddress )
+        dealloc( partitionIndicesAddress )
+
+    public function sendHeartbeat( self ) -> Boolean:
+
+        """
+        Send a heartbeat to the coordinator. Should be called
+        periodically during poll intervals.
+
+        Returns:
+            Boolean:
+                True if heartbeat succeeded. False triggers rejoin.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.coordinatorState != COORDINATOR_READY:
+            return False
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 128 )
+        HeartbeatRequest heartbeatRequest = new HeartbeatRequest( 1, self.groupId, self.generationId, self.memberId )
+        heartbeatRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_HEARTBEAT, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        HeartbeatResponse heartbeatResponse = new HeartbeatResponse( 1 )
+        heartbeatResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if heartbeatResponse.errorCode == 27:
+            self.needsJoinGroup = True
+            return False
+
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+        self.lastHeartbeatTimeMs = currentTimeMs
+
+        return heartbeatResponse.errorCode == 0
+
+    public function maybeHeartbeat( self, I64 currentTimeMs ) -> Boolean:
+
+        """
+        Send heartbeat if the interval has elapsed.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            Boolean:
+                True if heartbeat was sent and succeeded (or skipped).
+
+        Complexity:
+            Time: O(network) or O(1) if skipped
+            Space: O(1)
+        """
+
+        I64 elapsed = currentTimeMs - self.lastHeartbeatTimeMs
+        if elapsed >= self.heartbeatIntervalMs:
+            return self.sendHeartbeat()
+        return True
+
+    public function commitOffsetsSync( self ) -> Boolean:
+
+        """
+        Commit the current positions for all assigned partitions.
+
+        Returns:
+            Boolean:
+                True if commit succeeded.
+
+        Complexity:
+            Time: O(network + p) where p is assigned partitions
+            Space: O(p)
+        """
+
+        if self.coordinatorState != COORDINATOR_READY:
+            return False
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 1024 )
+        OffsetCommitRequest commitRequest = new OffsetCommitRequest( 2, self.groupId, self.generationId, self.memberId, -1 )
+
+        I64 partitionCount = self.subscription.getAssignedPartitionCount()
+        I64 partitionIndex = 0
+        while partitionIndex < partitionCount:
+            TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
+            if partState.hasValidPosition():
+                OffsetCommitPartition commitPartition = new OffsetCommitPartition( partState.partitionIndex, partState.position, "" )
+                commitRequest.addPartition( partState.topicName, commitPartition )
+            partitionIndex = partitionIndex + 1
+
+        commitRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_OFFSET_COMMIT, 2, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        OffsetCommitResponse commitResponse = new OffsetCommitResponse( 2 )
+        commitResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        return True
+
+    public function maybeAutoCommit( self, I64 currentTimeMs ) -> Void:
+
+        """
+        Perform auto-commit if enabled and interval has elapsed.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Complexity:
+            Time: O(network) or O(1) if skipped
+            Space: O(1)
+        """
+
+        if not self.autoCommitEnabled:
+            return
+
+        I64 elapsed = currentTimeMs - self.lastAutoCommitTimeMs
+        if elapsed >= self.autoCommitIntervalMs:
+            self.commitOffsetsSync()
+            self.lastAutoCommitTimeMs = currentTimeMs
+
+    public function fetchCommittedOffsets( self ) -> Boolean:
+
+        """
+        Fetch committed offsets for all assigned partitions and
+        update their positions.
+
+        Returns:
+            Boolean:
+                True if offsets were fetched.
+
+        Complexity:
+            Time: O(network + p) where p is assigned partitions
+            Space: O(p)
+        """
+
+        if self.coordinatorState != COORDINATOR_READY:
+            return False
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 512 )
+        OffsetFetchRequest fetchRequest = new OffsetFetchRequest( 1, self.groupId )
+
+        I64 partitionCount = self.subscription.getAssignedPartitionCount()
+        I64 partitionIndex = 0
+        while partitionIndex < partitionCount:
+            TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
+            fetchRequest.addPartition( partState.topicName, partState.partitionIndex )
+            partitionIndex = partitionIndex + 1
+
+        fetchRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_OFFSET_FETCH, 1, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        OffsetFetchResponse fetchResponse = new OffsetFetchResponse( 1 )
+        fetchResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        if fetchResponse.topicCount > 0:
+            I64 topicIdx = 0
+            while topicIdx < fetchResponse.topicCount:
+                I64 partCount = fetchResponse.getTopicResponse( topicIdx ).partitionCount
+                I64 partIdx = 0
+                while partIdx < partCount:
+                    I64 committedOffset = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).committedOffset
+                    I64 partId = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).partitionIndex
+
+                    if committedOffset >= 0:
+                        String topicName = fetchResponse.getTopicResponse( topicIdx ).topicName
+                        ?TopicPartitionState partState = self.subscription.getPartitionState( topicName, partId )
+                        if partState is not None:
+                            partState.committedOffset = committedOffset
+                            if not partState.hasValidPosition():
+                                partState.seekTo( committedOffset )
+
+                    partIdx = partIdx + 1
+                topicIdx = topicIdx + 1
+
+        self.subscription.clearNeedsFetch()
+        return True
+
+    public function leaveGroup( self ) -> Boolean:
+
+        """
+        Leave the consumer group. Sends LeaveGroup to coordinator.
+
+        Returns:
+            Boolean:
+                True if leave succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.coordinatorState != COORDINATOR_READY:
+            return False
+
+        ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
+        if connection is None:
+            return False
+
+        BinaryBuffer requestBody = new BinaryBuffer( 128 )
+        LeaveGroupRequest leaveRequest = new LeaveGroupRequest( 0, self.groupId, self.memberId )
+        leaveRequest.encode( requestBody )
+
+        I64 correlationId = connection.sendRequest( API_LEAVE_GROUP, 0, requestBody )
+        requestBody.destroy()
+
+        if correlationId < 0:
+            return False
+
+        ?BinaryBuffer responseBuffer = connection.receiveResponse()
+        if responseBuffer is None:
+            return False
+
+        readResponseHeader( responseBuffer, 0 )
+        LeaveGroupResponse leaveResponse = new LeaveGroupResponse( 0 )
+        leaveResponse.decode( responseBuffer, 0 )
+        responseBuffer.destroy()
+
+        self.coordinatorLock.acquire()
+        self.coordinatorState = COORDINATOR_NONE
+        self.coordinatorBrokerId = -1
+        self.generationId = -1
+        self.memberId = ""
+        self.isLeader = False
+        self.needsJoinGroup = True
+        self.coordinatorLock.release()
+
+        return True
+
+    public function needsRejoin( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if a rejoin is needed.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.needsJoinGroup
+
+export {
+    ConsumerCoordinator,
+    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
+    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN
+}

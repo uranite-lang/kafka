@@ -1,0 +1,45 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/consumer/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Consumer module re-exports.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.consumer
+
+from consumer.subscription import {
+    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
+    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
+    TopicPartitionState, SubscriptionState
+}
+from consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from consumer.coordinator import {
+    ConsumerCoordinator,
+    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
+    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN
+}
+from consumer.consumer import KafkaConsumer
+
+export {
+    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
+    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
+    TopicPartitionState, SubscriptionState,
+    ConsumerRecord, FetchedRecords, Fetcher,
+    ConsumerCoordinator,
+    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
+    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN,
+    KafkaConsumer
+}

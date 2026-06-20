@@ -1,0 +1,399 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/join-group.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka JoinGroup request/response (API key 11). Allows a consumer to
+# join a consumer group. The coordinator assigns a leader who performs
+# partition assignment and distributes it via SyncGroup.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.join_group
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString,
+    writeBytes, readBytes,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactBytes, readCompactBytes,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class JoinGroupProtocol:
+
+    """
+    A protocol entry in a JoinGroup request. Each entry describes a
+    partition assignment strategy the consumer supports, along with
+    subscription metadata.
+    """
+
+    public String protocolName
+    public I64 metadataAddress
+    public I64 metadataLength
+
+    public function JoinGroupProtocol( self, String protocolName, I64 metadataAddress, I64 metadataLength ) -> Void:
+
+        """
+        Parameters:
+            protocolName (String):
+                The assignment protocol name (e.g., "range", "roundrobin").
+            metadataAddress (I64):
+                Base address of the protocol metadata bytes.
+            metadataLength (I64):
+                Length of the metadata in bytes.
+        """
+
+        self.protocolName = protocolName
+        self.metadataAddress = metadataAddress
+        self.metadataLength = metadataLength
+
+public class JoinGroupRequest:
+
+    """
+    Kafka JoinGroup request. Sent by each consumer wanting to participate
+    in a consumer group. Includes the consumer's supported assignment
+    protocols and session/rebalance timeouts.
+    """
+
+    public I64 apiVersion
+    public String groupId
+    public I64 sessionTimeoutMs
+    public I64 rebalanceTimeoutMs
+    public String memberId
+    public ?String groupInstanceId
+    public String protocolType
+    public I64 protocolCount
+    public I64 protocolsAddress
+
+    public function JoinGroupRequest( self, I64 apiVersion, String groupId, I64 sessionTimeoutMs, I64 rebalanceTimeoutMs, String memberId, String protocolType ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            groupId (String):
+                The consumer group ID.
+            sessionTimeoutMs (I64):
+                Session timeout in milliseconds.
+            rebalanceTimeoutMs (I64):
+                Rebalance timeout in milliseconds (v1+).
+            memberId (String):
+                The member ID (empty string for first join).
+            protocolType (String):
+                Protocol type (usually "consumer").
+        """
+
+        self.apiVersion = apiVersion
+        self.groupId = groupId
+        self.sessionTimeoutMs = sessionTimeoutMs
+        self.rebalanceTimeoutMs = rebalanceTimeoutMs
+        self.memberId = memberId
+        self.groupInstanceId = None
+        self.protocolType = protocolType
+        self.protocolCount = 0
+        self.protocolsAddress = alloc( 64 )
+
+    public function addProtocol( self, JoinGroupProtocol protocol ) -> Void:
+
+        """
+        Add a supported assignment protocol to the request.
+
+        Parameters:
+            protocol (JoinGroupProtocol):
+                The protocol entry to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 protocolPtr = addressof protocol
+        I64 slotAddress = self.protocolsAddress + self.protocolCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" protocolPtr ) : clobber( "memory" )
+        self.protocolCount = self.protocolCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the JoinGroup request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(n) where n is total protocol metadata bytes
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 6
+
+        if flexible:
+            writeCompactString( buffer, self.groupId )
+        else:
+            writeString( buffer, self.groupId )
+
+        buffer.putI32( self.sessionTimeoutMs )
+
+        if self.apiVersion >= 1:
+            buffer.putI32( self.rebalanceTimeoutMs )
+
+        if flexible:
+            writeCompactString( buffer, self.memberId )
+        else:
+            writeString( buffer, self.memberId )
+
+        if self.apiVersion >= 5:
+            if flexible:
+                if self.groupInstanceId is None:
+                    buffer.putUnsignedVarI32( 0 )
+                else:
+                    writeCompactString( buffer, self.groupInstanceId )
+            else:
+                if self.groupInstanceId is None:
+                    buffer.putI16( -1 )
+                else:
+                    writeString( buffer, self.groupInstanceId )
+
+        if flexible:
+            writeCompactString( buffer, self.protocolType )
+            writeCompactArrayLength( buffer, self.protocolCount )
+        else:
+            writeString( buffer, self.protocolType )
+            writeArrayLength( buffer, self.protocolCount )
+
+        I64 protocolIndex = 0
+        while protocolIndex < self.protocolCount:
+            I64 slotAddress = self.protocolsAddress + protocolIndex * 8
+            I64 protocolPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" protocolPtr ) : input( "r" slotAddress ) : clobber()
+            ?JoinGroupProtocol proto = None
+            asm volatile "movq $1, $0" : output( "=r" proto ) : input( "r" protocolPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, proto.protocolName )
+                writeCompactBytes( buffer, proto.metadataAddress, proto.metadataLength )
+                writeTaggedFields( buffer )
+            else:
+                writeString( buffer, proto.protocolName )
+                writeBytes( buffer, proto.metadataAddress, proto.metadataLength )
+            protocolIndex = protocolIndex + 1
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate protocol storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.protocolsAddress != 0:
+            dealloc( self.protocolsAddress )
+            self.protocolsAddress = 0
+
+public class JoinGroupMember:
+
+    """
+    Member information from a JoinGroup response. Includes the member
+    ID and its protocol metadata (only present for the group leader).
+    """
+
+    public String memberId
+    public ?String groupInstanceId
+    public I64 metadataAddress
+    public I64 metadataLength
+
+    public function JoinGroupMember( self ) -> Void:
+
+        """
+        Construct an empty member entry.
+        """
+
+        self.memberId = ""
+        self.groupInstanceId = None
+        self.metadataAddress = 0
+        self.metadataLength = 0
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate metadata bytes.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.metadataAddress != 0:
+            dealloc( self.metadataAddress )
+            self.metadataAddress = 0
+
+public class JoinGroupResponse:
+
+    """
+    Decoded JoinGroup response. Contains the generation ID, protocol
+    selected by the coordinator, the assigned leader, the caller's
+    member ID, and the full member list (only for the leader).
+    """
+
+    public I64 throttleTimeMs
+    public I64 errorCode
+    public I64 generationId
+    public String protocolType
+    public String protocolName
+    public String leaderId
+    public String memberId
+    public I64 memberCount
+    public I64 membersAddress
+
+    public function JoinGroupResponse( self ) -> Void:
+
+        """
+        Construct an empty JoinGroup response.
+        """
+
+        self.throttleTimeMs = 0
+        self.errorCode = 0
+        self.generationId = -1
+        self.protocolType = ""
+        self.protocolName = ""
+        self.leaderId = ""
+        self.memberId = ""
+        self.memberCount = 0
+        self.membersAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a JoinGroup response from the buffer.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(m) where m is member count
+            Space: O(m)
+        """
+
+        Boolean flexible = apiVersion >= 6
+
+        if apiVersion >= 2:
+            self.throttleTimeMs = buffer.getI32()
+
+        self.errorCode = buffer.getI16()
+        self.generationId = buffer.getI32()
+
+        if apiVersion >= 7:
+            if flexible:
+                self.protocolType = readCompactString( buffer )
+            else:
+                self.protocolType = readString( buffer )
+
+        if flexible:
+            self.protocolName = readCompactString( buffer )
+            self.leaderId = readCompactString( buffer )
+            self.memberId = readCompactString( buffer )
+        else:
+            self.protocolName = readString( buffer )
+            self.leaderId = readString( buffer )
+            self.memberId = readString( buffer )
+
+        I64 memberArrayLength = 0
+        if flexible:
+            memberArrayLength = readCompactArrayLength( buffer )
+        else:
+            memberArrayLength = readArrayLength( buffer )
+        if memberArrayLength < 0:
+            memberArrayLength = 0
+        self.memberCount = memberArrayLength
+
+        if memberArrayLength > 0:
+            self.membersAddress = alloc( memberArrayLength * 8 )
+
+        I64 memberIndex = 0
+        while memberIndex < memberArrayLength:
+            JoinGroupMember member = new JoinGroupMember()
+
+            if flexible:
+                member.memberId = readCompactString( buffer )
+            else:
+                member.memberId = readString( buffer )
+
+            if apiVersion >= 5:
+                if flexible:
+                    String instanceId = readCompactString( buffer )
+                    if stringLen( instanceId ) > 0:
+                        member.groupInstanceId = instanceId
+                else:
+                    member.groupInstanceId = readString( buffer )
+
+            if flexible:
+                I64 metaEncodedLen = buffer.getUnsignedVarI32()
+                I64 metaLen = metaEncodedLen - 1
+                if metaLen > 0:
+                    member.metadataAddress = alloc( metaLen )
+                    member.metadataLength = metaLen
+                    buffer.getBytes( member.metadataAddress, metaLen )
+            else:
+                I64 metaLen = buffer.getI32()
+                if metaLen > 0:
+                    member.metadataAddress = alloc( metaLen )
+                    member.metadataLength = metaLen
+                    buffer.getBytes( member.metadataAddress, metaLen )
+
+            if flexible:
+                skipTaggedFields( buffer )
+
+            I64 memberPtr = addressof member
+            I64 memberSlot = self.membersAddress + memberIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" memberSlot, "r" memberPtr ) : clobber( "memory" )
+            memberIndex = memberIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate member storage.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.membersAddress != 0:
+            dealloc( self.membersAddress )
+            self.membersAddress = 0
+
+export {
+    JoinGroupProtocol,
+    JoinGroupRequest,
+    JoinGroupMember,
+    JoinGroupResponse
+}

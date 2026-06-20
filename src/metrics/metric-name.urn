@@ -1,0 +1,136 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/metrics/metric-name.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# MetricName identifies a metric by group, name, description, and
+# optional tags. Serves as the key for metric lookup in the registry.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.metrics.metricname
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.encoding.binary import copyBytes
+
+const I64 MAX_TAGS = 16
+
+public class MetricName:
+
+    """
+    Unique identifier for a metric. Composed of a group name, metric
+    name, description, and optional key-value tags. Two MetricNames
+    with the same group+name+tags identify the same metric.
+    """
+
+    public String group
+    public String name
+    public String description
+    public I64 tagCount
+    public I64 tagKeysAddress
+    public I64 tagValuesAddress
+
+    public function MetricName( self, String group, String name, String description ) -> Void:
+
+        """
+        Parameters:
+            group (String):
+                Metric group (e.g., "producer-metrics").
+            name (String):
+                Metric name (e.g., "record-send-rate").
+            description (String):
+                Human-readable description.
+        """
+
+        self.group = group
+        self.name = name
+        self.description = description
+        self.tagCount = 0
+        self.tagKeysAddress = alloc( MAX_TAGS * 8 )
+        self.tagValuesAddress = alloc( MAX_TAGS * 8 )
+
+    public function addTag( self, String tagKey, String tagValue ) -> Void:
+
+        """
+        Add a key-value tag to this metric name.
+
+        Parameters:
+            tagKey (String):
+                Tag key (e.g., "client-id").
+            tagValue (String):
+                Tag value (e.g., "producer-1").
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.tagCount >= MAX_TAGS:
+            return
+
+        I64 keyAddress = stringToPtr( tagKey )
+        I64 keyLength = stringLen( tagKey )
+        I64 storedKey = alloc( keyLength + 1 )
+        copyBytes( keyAddress, 0, storedKey, 0, keyLength )
+        I64 nullOffset = keyLength
+        I64 nullAddress = storedKey + nullOffset
+        asm volatile "movb $1, ($0)" : output() : input( "r" nullAddress, "i" 0 ) : clobber( "memory" )
+
+        I64 valAddress = stringToPtr( tagValue )
+        I64 valLength = stringLen( tagValue )
+        I64 storedVal = alloc( valLength + 1 )
+        copyBytes( valAddress, 0, storedVal, 0, valLength )
+        I64 valNullOffset = valLength
+        I64 valNullAddress = storedVal + valNullOffset
+        asm volatile "movb $1, ($0)" : output() : input( "r" valNullAddress, "i" 0 ) : clobber( "memory" )
+
+        I64 keySlot = self.tagKeysAddress + self.tagCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" keySlot, "r" storedKey ) : clobber( "memory" )
+
+        I64 valSlot = self.tagValuesAddress + self.tagCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" valSlot, "r" storedVal ) : clobber( "memory" )
+
+        self.tagCount = self.tagCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release tag key and value storage.
+
+        Complexity:
+            Time: O(t) where t is tagCount
+            Space: O(1)
+        """
+
+        if self.tagKeysAddress != 0:
+            I64 tagIndex = 0
+            while tagIndex < self.tagCount:
+                I64 keySlot = self.tagKeysAddress + tagIndex * 8
+                I64 keyAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" keyAddress ) : input( "r" keySlot ) : clobber()
+                dealloc( keyAddress )
+                I64 valSlot = self.tagValuesAddress + tagIndex * 8
+                I64 valAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" valAddress ) : input( "r" valSlot ) : clobber()
+                dealloc( valAddress )
+                tagIndex = tagIndex + 1
+            dealloc( self.tagKeysAddress )
+            dealloc( self.tagValuesAddress )
+            self.tagKeysAddress = 0
+            self.tagValuesAddress = 0
+
+export {
+    MetricName
+}
