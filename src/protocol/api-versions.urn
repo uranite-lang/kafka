@@ -1,0 +1,267 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/api-versions.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka ApiVersions request/response (API key 18). The first message a
+# client sends to negotiate which API versions the broker supports. Used
+# to determine feature compatibility before sending any other requests.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.api_versions
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import writeByteAt, readByteAt
+from protocol.types import {
+    writeTaggedFields, skipTaggedFields,
+    readCompactString, readCompactArrayLength, writeCompactArrayLength
+}
+from protocol.api import API_API_VERSIONS
+
+const I64 API_VERSION_ENTRY_SIZE = 24
+"""
+Byte size per ApiVersion entry in the response result array. Layout:
+  apiKey(I64=8) + minVersion(I64=8) + maxVersion(I64=8) = 24 bytes.
+"""
+
+public class ApiVersionsRequest:
+
+    """
+    Kafka ApiVersions request. The request body is empty for all versions.
+    Serialization only writes the header.
+    """
+
+    public I64 apiVersion
+
+    public function ApiVersionsRequest( self, I64 apiVersion ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                The API version to use for encoding.
+        """
+
+        self.apiVersion = apiVersion
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the ApiVersions request body. For v0-v2, the body is empty.
+        For v3+, includes tagged fields.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer to write the encoded request into.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.apiVersion >= 3:
+            writeTaggedFields( buffer )
+
+public class ApiVersionEntry:
+
+    """
+    A single entry from the ApiVersions response describing the version
+    range supported for one API key.
+    """
+
+    public I64 apiKey
+    public I64 minVersion
+    public I64 maxVersion
+
+    public function ApiVersionEntry( self, I64 apiKey, I64 minVersion, I64 maxVersion ) -> Void:
+
+        """
+        Parameters:
+            apiKey (I64):
+                The API key identifier.
+            minVersion (I64):
+                Minimum supported version for this API.
+            maxVersion (I64):
+                Maximum supported version for this API.
+        """
+
+        self.apiKey = apiKey
+        self.minVersion = minVersion
+        self.maxVersion = maxVersion
+
+public class ApiVersionsResponse:
+
+    """
+    Decoded response from the ApiVersions API. Contains the error code,
+    the array of supported API version ranges, and throttle time.
+    """
+
+    public I64 errorCode
+    public I64 entryCount
+    public I64 entriesAddress
+    public I64 throttleTimeMs
+
+    public function ApiVersionsResponse( self ) -> Void:
+
+        """
+        Construct an empty ApiVersions response. Fields are populated
+        by the decode method.
+        """
+
+        self.errorCode = 0
+        self.entryCount = 0
+        self.entriesAddress = 0
+        self.throttleTimeMs = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode an ApiVersions response from the buffer.
+
+        For v0-v2 (non-flexible): error_code(I16) + array_count(I32) +
+        entries[api_key(I16) + min(I16) + max(I16)] + throttle_time(I32 in v1+).
+
+        For v3+ (flexible): same structure with compact array length and
+        tagged fields after each entry and at the end.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer containing the encoded response.
+            apiVersion (I64):
+                API version used for decoding format selection.
+
+        Complexity:
+            Time: O(n) where n is number of API key entries
+            Space: O(n) for the entry array allocation
+        """
+
+        self.errorCode = buffer.getI16()
+
+        I64 arrayLength = 0
+        if apiVersion >= 3:
+            arrayLength = readCompactArrayLength( buffer )
+        else:
+            arrayLength = buffer.getI32()
+
+        if arrayLength < 0:
+            arrayLength = 0
+
+        self.entryCount = arrayLength
+        if arrayLength > 0:
+            self.entriesAddress = alloc( arrayLength * API_VERSION_ENTRY_SIZE )
+
+        I64 entryIndex = 0
+        while entryIndex < arrayLength:
+            I64 entryApiKey = buffer.getI16()
+            I64 entryMinVersion = buffer.getI16()
+            I64 entryMaxVersion = buffer.getI16()
+            if apiVersion >= 3:
+                skipTaggedFields( buffer )
+            I64 entryOffset = entryIndex * API_VERSION_ENTRY_SIZE
+            I64 baseAddress = self.entriesAddress + entryOffset
+            I64 keyAddress = baseAddress
+            I64 minAddress = baseAddress + 8
+            I64 maxAddress = baseAddress + 16
+            asm volatile "movq $1, ($0)" : output() : input( "r" keyAddress, "r" entryApiKey ) : clobber( "memory" )
+            asm volatile "movq $1, ($0)" : output() : input( "r" minAddress, "r" entryMinVersion ) : clobber( "memory" )
+            asm volatile "movq $1, ($0)" : output() : input( "r" maxAddress, "r" entryMaxVersion ) : clobber( "memory" )
+            entryIndex = entryIndex + 1
+
+        if apiVersion >= 1:
+            self.throttleTimeMs = buffer.getI32()
+
+        if apiVersion >= 3:
+            skipTaggedFields( buffer )
+
+    public function getEntry( self, I64 entryIndex ) -> ApiVersionEntry:
+
+        """
+        Retrieve a single API version entry by index.
+
+        Parameters:
+            entryIndex (I64):
+                Zero-based index into the entry array.
+
+        Returns:
+            ApiVersionEntry:
+                The entry at the specified index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 entryOffset = entryIndex * API_VERSION_ENTRY_SIZE
+        I64 baseAddress = self.entriesAddress + entryOffset
+        I64 keyAddress = baseAddress
+        I64 minAddress = baseAddress + 8
+        I64 maxAddress = baseAddress + 16
+        I64 apiKey = 0
+        I64 minVersion = 0
+        I64 maxVersion = 0
+        asm volatile "movq ($1), $0" : output( "=r" apiKey ) : input( "r" keyAddress ) : clobber()
+        asm volatile "movq ($1), $0" : output( "=r" minVersion ) : input( "r" minAddress ) : clobber()
+        asm volatile "movq ($1), $0" : output( "=r" maxVersion ) : input( "r" maxAddress ) : clobber()
+        return new ApiVersionEntry( apiKey, minVersion, maxVersion )
+
+    public function findMaxVersion( self, I64 targetApiKey ) -> I64:
+
+        """
+        Find the maximum supported version for a given API key. Returns
+        -1 if the API key is not found in the broker's response.
+
+        Parameters:
+            targetApiKey (I64):
+                The API key to look up.
+
+        Returns:
+            I64:
+                The maximum supported version, or -1 if not found.
+
+        Complexity:
+            Time: O(n) where n is entryCount
+            Space: O(1)
+        """
+
+        I64 searchIndex = 0
+        while searchIndex < self.entryCount:
+            ApiVersionEntry entry = self.getEntry( searchIndex )
+            if entry.apiKey == targetApiKey:
+                return entry.maxVersion
+            searchIndex = searchIndex + 1
+        return -1
+
+    public function destroy( self ) -> Void:
+
+        """
+        Deallocate the entry array. Must be called when the response
+        is no longer needed.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.entriesAddress != 0:
+            dealloc( self.entriesAddress )
+            self.entriesAddress = 0
+            self.entryCount = 0
+
+export {
+    API_VERSION_ENTRY_SIZE,
+    ApiVersionsRequest,
+    ApiVersionEntry,
+    ApiVersionsResponse
+}
