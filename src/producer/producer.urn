@@ -1,0 +1,400 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/producer.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# High-level Kafka producer. Provides send(), flush(), close(), and
+# transactional APIs. Internally uses a RecordAccumulator for batching
+# and a Sender for network I/O.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer.producer
+
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen
+from uranite.datetime.datetime import currentTimeNanos
+from client import KafkaClient
+from cluster import ClusterMetadata
+from future import KafkaFuture
+from producer.partitioner import Partitioner, DefaultPartitioner
+from producer.accumulator import RecordAccumulator
+from producer.sender import Sender
+from producer.transaction-manager import TransactionManager, TXN_UNINITIALIZED
+from record.batch import COMPRESSION_NONE
+
+public class KafkaProducer:
+
+    """
+    High-level Kafka producer with batching, partitioning, and
+    optional transactional semantics. Thread-safe: multiple threads
+    can call send() concurrently.
+    """
+
+    protect KafkaClient client
+    protect RecordAccumulator accumulator
+    protect Sender sender
+    protect Partitioner partitioner
+    protect ?TransactionManager transactionManager
+    protect Spinlock producerLock
+    protect Boolean closed
+    protect String clientId
+    protect I64 acks
+    protect I64 batchSize
+    protect I64 lingerMs
+    protect I64 maxRequestSize
+    protect I64 requestTimeoutMs
+    protect I64 retries
+    protect I64 retryBackoffMs
+    protect I64 compressionType
+    protect Boolean enableIdempotence
+
+    public function KafkaProducer( self, String clientId, String bootstrapHost, I64 bootstrapPort ) -> Void:
+
+        """
+        Construct a producer with default configuration and connect
+        to the bootstrap broker.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapHost (String):
+                Bootstrap broker hostname.
+            bootstrapPort (I64):
+                Bootstrap broker port.
+        """
+
+        self.clientId = clientId
+        self.acks = -1
+        self.batchSize = 16384
+        self.lingerMs = 0
+        self.maxRequestSize = 1048576
+        self.requestTimeoutMs = 30000
+        self.retries = 2147483647
+        self.retryBackoffMs = 100
+        self.compressionType = COMPRESSION_NONE
+        self.enableIdempotence = False
+        self.closed = False
+        self.producerLock = new Spinlock()
+        self.transactionManager = None
+
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrap( bootstrapHost, bootstrapPort )
+
+        self.accumulator = new RecordAccumulator( self.batchSize, self.lingerMs, self.compressionType )
+        self.partitioner = new DefaultPartitioner()
+        self.sender = new Sender( self.client, self.accumulator, self.acks, self.requestTimeoutMs, self.retries, self.retryBackoffMs )
+
+    public function setAcks( self, I64 acks ) -> Void:
+
+        """
+        Set required acknowledgments.
+
+        Parameters:
+            acks (I64):
+                0=fire-and-forget, 1=leader only, -1=all replicas.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.acks = acks
+
+    public function setBatchSize( self, I64 batchSize ) -> Void:
+
+        """
+        Set the maximum batch size in bytes.
+
+        Parameters:
+            batchSize (I64):
+                Maximum batch size.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.batchSize = batchSize
+
+    public function setLingerMs( self, I64 lingerMs ) -> Void:
+
+        """
+        Set the maximum time to wait before sending a batch.
+
+        Parameters:
+            lingerMs (I64):
+                Linger time in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.lingerMs = lingerMs
+
+    public function setCompressionType( self, I64 compressionType ) -> Void:
+
+        """
+        Set the compression codec.
+
+        Parameters:
+            compressionType (I64):
+                Compression type constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.compressionType = compressionType
+
+    public function setPartitioner( self, Partitioner partitioner ) -> Void:
+
+        """
+        Set a custom partitioner.
+
+        Parameters:
+            partitioner (Partitioner):
+                The partitioner to use.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.partitioner = partitioner
+
+    public function enableTransactions( self, String transactionalId, I64 transactionTimeoutMs ) -> Void:
+
+        """
+        Enable transactional mode with the given ID.
+
+        Parameters:
+            transactionalId (String):
+                The transactional ID.
+            transactionTimeoutMs (I64):
+                Transaction timeout in milliseconds.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.enableIdempotence = True
+        self.transactionManager = new TransactionManager( transactionalId, transactionTimeoutMs )
+
+    public function initTransactions( self ) -> Boolean:
+
+        """
+        Initialize transactional state (producer ID + epoch).
+
+        Returns:
+            Boolean:
+                True if initialization succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.transactionManager is None:
+            return False
+        return self.transactionManager.initializeTransactions( self.client )
+
+    public function beginTransaction( self ) -> Boolean:
+
+        """
+        Begin a new transaction.
+
+        Returns:
+            Boolean:
+                True if the transaction was started.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.transactionManager is None:
+            return False
+        return self.transactionManager.beginTransaction()
+
+    public function commitTransaction( self ) -> Boolean:
+
+        """
+        Commit the current transaction.
+
+        Returns:
+            Boolean:
+                True if the commit succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        self.flush()
+        if self.transactionManager is None:
+            return False
+        return self.transactionManager.commitTransaction( self.client )
+
+    public function abortTransaction( self ) -> Boolean:
+
+        """
+        Abort the current transaction.
+
+        Returns:
+            Boolean:
+                True if the abort succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(1)
+        """
+
+        if self.transactionManager is None:
+            return False
+        return self.transactionManager.abortTransaction( self.client )
+
+    public function send( self, String topicName, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> KafkaFuture:
+
+        """
+        Send a record to the specified topic. The partition is chosen
+        by the configured partitioner. Returns a future that completes
+        when the broker acknowledges the record's batch.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            keyAddress (I64):
+                Address of the key bytes (0 for null key).
+            keyLength (I64):
+                Key length (-1 for null key).
+            valueAddress (I64):
+                Address of the value bytes (0 for null value).
+            valueLength (I64):
+                Value length (-1 for null value).
+
+        Returns:
+            KafkaFuture:
+                Completion future.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+        I64 partitionCount = clusterMetadata.partitionCountForTopic( topicName )
+        if partitionCount <= 0:
+            partitionCount = 1
+
+        I64 partitionIndex = self.partitioner.partition( keyAddress, keyLength, partitionCount )
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+
+        I64 producerId = -1
+        I64 producerEpoch = -1
+        I64 baseSequence = -1
+
+        if self.transactionManager is not None:
+            producerId = self.transactionManager.getProducerId()
+            producerEpoch = self.transactionManager.getProducerEpoch()
+            baseSequence = self.transactionManager.nextSequence( partitionIndex )
+
+        return self.accumulator.append( topicName, partitionIndex, currentTimeMs, keyAddress, keyLength, valueAddress, valueLength, producerId, producerEpoch, baseSequence, currentTimeMs )
+
+    public function sendToPartition( self, String topicName, I64 partitionIndex, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> KafkaFuture:
+
+        """
+        Send a record to a specific partition.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            partitionIndex (I64):
+                Target partition.
+            keyAddress (I64):
+                Key address.
+            keyLength (I64):
+                Key length.
+            valueAddress (I64):
+                Value address.
+            valueLength (I64):
+                Value length.
+
+        Returns:
+            KafkaFuture:
+                Completion future.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+
+        I64 producerId = -1
+        I64 producerEpoch = -1
+        I64 baseSequence = -1
+
+        if self.transactionManager is not None:
+            producerId = self.transactionManager.getProducerId()
+            producerEpoch = self.transactionManager.getProducerEpoch()
+            baseSequence = self.transactionManager.nextSequence( partitionIndex )
+
+        return self.accumulator.append( topicName, partitionIndex, currentTimeMs, keyAddress, keyLength, valueAddress, valueLength, producerId, producerEpoch, baseSequence, currentTimeMs )
+
+    public function flush( self ) -> Void:
+
+        """
+        Send all buffered records immediately. Blocks until all
+        batches have been sent and acknowledged.
+
+        Complexity:
+            Time: O(network * batches)
+            Space: O(1)
+        """
+
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+        I64 sentCount = 1
+        while sentCount > 0:
+            sentCount = self.sender.run( currentTimeMs )
+            currentTimeMs = currentTimeNanos() / 1000000
+
+    public function close( self ) -> Void:
+
+        """
+        Flush remaining records and close all connections.
+
+        Complexity:
+            Time: O(flush + close)
+            Space: O(1)
+        """
+
+        if self.closed:
+            return
+        self.closed = True
+
+        self.flush()
+        self.sender.stop()
+        self.accumulator.destroy()
+        self.client.close()
+
+        if self.transactionManager is not None:
+            self.transactionManager.destroy()
+
+export {
+    KafkaProducer
+}
