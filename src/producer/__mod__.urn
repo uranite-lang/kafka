@@ -1,0 +1,41 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Producer module re-exports.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer
+
+from producer.partitioner import Partitioner, DefaultPartitioner, RoundRobinPartitioner, murmur2
+from producer.accumulator import PartitionBatch, PartitionQueue, RecordAccumulator
+from producer.sender import Sender
+from producer.transaction-manager import {
+    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
+    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+    TransactionManager
+}
+from producer.producer import KafkaProducer
+
+export {
+    Partitioner, DefaultPartitioner, RoundRobinPartitioner, murmur2,
+    PartitionBatch, PartitionQueue, RecordAccumulator,
+    Sender,
+    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
+    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+    TransactionManager,
+    KafkaProducer
+}
