@@ -1,0 +1,457 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/accumulator.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# RecordAccumulator batches records per topic-partition before sending.
+# Each partition maintains a queue of RecordBatchBuilders. When a batch
+# fills (by size or linger time), it is marked ready for the sender.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer.accumulator
+
+from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
+from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from uranite.encoding.binary import copyBytes
+from record.batch import RecordBatchBuilder, RecordBatch, COMPRESSION_NONE
+from future import KafkaFuture
+
+const I64 MAX_PARTITION_BATCHES = 1024
+const I64 DEFAULT_BATCH_SIZE = 16384
+const I64 DEFAULT_LINGER_MS = 0
+
+public class PartitionBatch:
+
+    """
+    An in-progress record batch for a single partition with its
+    associated completion future.
+    """
+
+    public RecordBatchBuilder builder
+    public KafkaFuture future
+    public I64 createdTimeMs
+    public Boolean ready
+
+    public function PartitionBatch( self, RecordBatchBuilder builder, I64 createdTimeMs ) -> Void:
+
+        """
+        Parameters:
+            builder (RecordBatchBuilder):
+                The batch builder accumulating records.
+            createdTimeMs (I64):
+                Time this batch was created (for linger timeout).
+        """
+
+        self.builder = builder
+        self.future = new KafkaFuture()
+        self.createdTimeMs = createdTimeMs
+        self.ready = False
+
+public class PartitionQueue:
+
+    """
+    A queue of batches for a single topic-partition. New records
+    append to the tail batch; full batches are drained from the head.
+    """
+
+    public String topicName
+    public I64 partitionIndex
+    protect Spinlock queueLock
+    protect I64 batchCount
+    protect I64 batchCapacity
+    protect I64 batchesAddress
+
+    public function PartitionQueue( self, String topicName, I64 partitionIndex ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+        """
+
+        self.topicName = topicName
+        self.partitionIndex = partitionIndex
+        self.queueLock = new Spinlock()
+        self.batchCount = 0
+        self.batchCapacity = 8
+        self.batchesAddress = alloc( self.batchCapacity * 8 )
+
+    public function append( self, I64 timestamp, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength, I64 batchSize, I64 compressionType, I64 producerId, I64 producerEpoch, I64 baseSequence, I64 currentTimeMs ) -> KafkaFuture:
+
+        """
+        Append a record to this partition's current batch. Creates a
+        new batch if none exists or the current one is full.
+
+        Parameters:
+            timestamp (I64):
+                Record timestamp in milliseconds.
+            keyAddress (I64):
+                Address of key bytes (0 for null).
+            keyLength (I64):
+                Key length (-1 for null).
+            valueAddress (I64):
+                Address of value bytes (0 for null).
+            valueLength (I64):
+                Value length (-1 for null).
+            batchSize (I64):
+                Maximum batch size in bytes.
+            compressionType (I64):
+                Compression codec.
+            producerId (I64):
+                Producer ID (-1 if not idempotent).
+            producerEpoch (I64):
+                Producer epoch.
+            baseSequence (I64):
+                Base sequence for new batches.
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            KafkaFuture:
+                Future completed when this record's batch is acknowledged.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        self.queueLock.acquire()
+
+        if self.batchCount > 0:
+            I64 tailSlot = self.batchesAddress + ( self.batchCount - 1 ) * 8
+            I64 tailPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" tailPtr ) : input( "r" tailSlot ) : clobber()
+            ?PartitionBatch tailBatch = None
+            asm volatile "movq $1, $0" : output( "=r" tailBatch ) : input( "r" tailPtr ) : clobber()
+
+            if not tailBatch.ready:
+                tailBatch.builder.append( timestamp, keyAddress, keyLength, valueAddress, valueLength, 0, 0 )
+                ?KafkaFuture batchFuture = None
+                asm volatile "movq $1, $0" : output( "=r" batchFuture ) : input( "r" tailBatch.future ) : clobber()
+                self.queueLock.release()
+                return batchFuture
+
+        RecordBatchBuilder newBuilder = new RecordBatchBuilder( 0, timestamp, producerId, producerEpoch, baseSequence, compressionType, False )
+        newBuilder.append( timestamp, keyAddress, keyLength, valueAddress, valueLength, 0, 0 )
+
+        PartitionBatch newBatch = new PartitionBatch( newBuilder, currentTimeMs )
+
+        if self.batchCount >= self.batchCapacity:
+            I64 newCapacity = self.batchCapacity * 2
+            I64 newBatchesAddress = alloc( newCapacity * 8 )
+            copyBytes( self.batchesAddress, 0, newBatchesAddress, 0, self.batchCount * 8 )
+            dealloc( self.batchesAddress )
+            self.batchesAddress = newBatchesAddress
+            self.batchCapacity = newCapacity
+
+        I64 batchPtr = addressof newBatch
+        I64 batchSlot = self.batchesAddress + self.batchCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" batchSlot, "r" batchPtr ) : clobber( "memory" )
+        self.batchCount = self.batchCount + 1
+
+        ?KafkaFuture batchFuture = None
+        asm volatile "movq $1, $0" : output( "=r" batchFuture ) : input( "r" newBatch.future ) : clobber()
+        self.queueLock.release()
+        return batchFuture
+
+    public function drainReady( self, I64 currentTimeMs, I64 lingerMs ) -> I64:
+
+        """
+        Count the number of batches ready to send. A batch is ready
+        when the linger timeout has elapsed.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+            lingerMs (I64):
+                Maximum time to wait before sending.
+
+        Returns:
+            I64:
+                Number of ready batches.
+
+        Complexity:
+            Time: O(b) where b is batchCount
+            Space: O(1)
+        """
+
+        I64 readyCount = 0
+        I64 batchIndex = 0
+        while batchIndex < self.batchCount:
+            I64 batchSlot = self.batchesAddress + batchIndex * 8
+            I64 batchPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
+            ?PartitionBatch batch = None
+            asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
+            if not batch.ready:
+                I64 elapsed = currentTimeMs - batch.createdTimeMs
+                if elapsed >= lingerMs:
+                    batch.ready = True
+                    readyCount = readyCount + 1
+            else:
+                readyCount = readyCount + 1
+            batchIndex = batchIndex + 1
+        return readyCount
+
+    public function getReadyBatch( self, I64 readyIndex ) -> PartitionBatch:
+
+        """
+        Get a ready batch by index among ready batches.
+
+        Parameters:
+            readyIndex (I64):
+                Zero-based index among ready batches.
+
+        Returns:
+            PartitionBatch:
+                The ready batch.
+
+        Complexity:
+            Time: O(b) where b is batchCount
+            Space: O(1)
+        """
+
+        I64 foundCount = 0
+        I64 batchIndex = 0
+        while batchIndex < self.batchCount:
+            I64 batchSlot = self.batchesAddress + batchIndex * 8
+            I64 batchPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
+            ?PartitionBatch batch = None
+            asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
+            if batch.ready:
+                if foundCount == readyIndex:
+                    return batch
+                foundCount = foundCount + 1
+            batchIndex = batchIndex + 1
+        PartitionBatch dummy = self.getReadyBatch( 0 )
+        return dummy
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all batches and the queue.
+
+        Complexity:
+            Time: O(b) where b is batchCount
+            Space: O(1)
+        """
+
+        if self.batchesAddress != 0:
+            I64 batchIndex = 0
+            while batchIndex < self.batchCount:
+                I64 batchSlot = self.batchesAddress + batchIndex * 8
+                I64 batchPtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
+                ?PartitionBatch batch = None
+                asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
+                batch.builder.destroy()
+                batchIndex = batchIndex + 1
+            dealloc( self.batchesAddress )
+            self.batchesAddress = 0
+
+public class RecordAccumulator:
+
+    """
+    Accumulates records across all topic-partitions. Manages partition
+    queues and provides drain operations for the sender.
+    """
+
+    protect Spinlock accumulatorLock
+    protect I64 queueCount
+    protect I64 queueCapacity
+    protect I64 queuesAddress
+    public I64 batchSize
+    public I64 lingerMs
+    public I64 compressionType
+
+    public function RecordAccumulator( self, I64 batchSize, I64 lingerMs, I64 compressionType ) -> Void:
+
+        """
+        Parameters:
+            batchSize (I64):
+                Maximum batch size in bytes.
+            lingerMs (I64):
+                Maximum linger time before sending.
+            compressionType (I64):
+                Default compression codec.
+        """
+
+        self.accumulatorLock = new Spinlock()
+        self.queueCount = 0
+        self.queueCapacity = 64
+        self.queuesAddress = alloc( self.queueCapacity * 8 )
+        self.batchSize = batchSize
+        self.lingerMs = lingerMs
+        self.compressionType = compressionType
+
+    public function append( self, String topicName, I64 partitionIndex, I64 timestamp, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength, I64 producerId, I64 producerEpoch, I64 baseSequence, I64 currentTimeMs ) -> KafkaFuture:
+
+        """
+        Append a record to the appropriate partition queue.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            partitionIndex (I64):
+                Target partition.
+            timestamp (I64):
+                Record timestamp.
+            keyAddress (I64):
+                Key address.
+            keyLength (I64):
+                Key length.
+            valueAddress (I64):
+                Value address.
+            valueLength (I64):
+                Value length.
+            producerId (I64):
+                Producer ID.
+            producerEpoch (I64):
+                Producer epoch.
+            baseSequence (I64):
+                Base sequence.
+            currentTimeMs (I64):
+                Current time.
+
+        Returns:
+            KafkaFuture:
+                Completion future for this record's batch.
+
+        Complexity:
+            Time: O(q) where q is queueCount for lookup
+            Space: O(1) amortized
+        """
+
+        PartitionQueue queue = self.getOrCreateQueue( topicName, partitionIndex )
+        return queue.append( timestamp, keyAddress, keyLength, valueAddress, valueLength, self.batchSize, self.compressionType, producerId, producerEpoch, baseSequence, currentTimeMs )
+
+    protect function getOrCreateQueue( self, String topicName, I64 partitionIndex ) -> PartitionQueue:
+
+        """
+        Find or create a partition queue.
+
+        Parameters:
+            topicName (String):
+                Topic name.
+            partitionIndex (I64):
+                Partition index.
+
+        Returns:
+            PartitionQueue:
+                The queue for this topic-partition.
+
+        Complexity:
+            Time: O(q) where q is queueCount
+            Space: O(1) amortized
+        """
+
+        self.accumulatorLock.acquire()
+
+        I64 queueIndex = 0
+        while queueIndex < self.queueCount:
+            I64 queueSlot = self.queuesAddress + queueIndex * 8
+            I64 queuePtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" queuePtr ) : input( "r" queueSlot ) : clobber()
+            ?PartitionQueue existingQueue = None
+            asm volatile "movq $1, $0" : output( "=r" existingQueue ) : input( "r" queuePtr ) : clobber()
+            if existingQueue.partitionIndex == partitionIndex:
+                self.accumulatorLock.release()
+                return existingQueue
+            queueIndex = queueIndex + 1
+
+        if self.queueCount >= self.queueCapacity:
+            I64 newCapacity = self.queueCapacity * 2
+            I64 newQueuesAddress = alloc( newCapacity * 8 )
+            copyBytes( self.queuesAddress, 0, newQueuesAddress, 0, self.queueCount * 8 )
+            dealloc( self.queuesAddress )
+            self.queuesAddress = newQueuesAddress
+            self.queueCapacity = newCapacity
+
+        PartitionQueue newQueue = new PartitionQueue( topicName, partitionIndex )
+        I64 newQueuePtr = addressof newQueue
+        I64 slot = self.queuesAddress + self.queueCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slot, "r" newQueuePtr ) : clobber( "memory" )
+        self.queueCount = self.queueCount + 1
+
+        self.accumulatorLock.release()
+        return newQueue
+
+    public function getQueueCount( self ) -> I64:
+
+        """
+        Returns:
+            I64:
+                Number of active partition queues.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.queueCount
+
+    public function getQueue( self, I64 queueIndex ) -> PartitionQueue:
+
+        """
+        Retrieve a partition queue by index.
+
+        Parameters:
+            queueIndex (I64):
+                Zero-based index.
+
+        Returns:
+            PartitionQueue:
+                The queue at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 queueSlot = self.queuesAddress + queueIndex * 8
+        I64 queuePtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" queuePtr ) : input( "r" queueSlot ) : clobber()
+        ?PartitionQueue queue = None
+        asm volatile "movq $1, $0" : output( "=r" queue ) : input( "r" queuePtr ) : clobber()
+        return queue
+
+    public function destroy( self ) -> Void:
+
+        """
+        Release all queues and their batches.
+
+        Complexity:
+            Time: O(q * b) where q=queues, b=batches per queue
+            Space: O(1)
+        """
+
+        if self.queuesAddress != 0:
+            I64 queueIndex = 0
+            while queueIndex < self.queueCount:
+                PartitionQueue queue = self.getQueue( queueIndex )
+                queue.destroy()
+                queueIndex = queueIndex + 1
+            dealloc( self.queuesAddress )
+            self.queuesAddress = 0
+
+export {
+    PartitionBatch,
+    PartitionQueue,
+    RecordAccumulator
+}
