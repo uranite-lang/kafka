@@ -1,0 +1,29 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/sasl/__mod__.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Re-exports all SASL authentication mechanisms.
+#
+
+package kafka.sasl
+
+from sasl.mechanism import SaslMechanism
+from sasl.plain import PlainMechanism
+from sasl.scram import ScramMechanism, SCRAM_SHA_256, SCRAM_SHA_512
+from sasl.oauth import OAuthBearerMechanism
+from sasl.gssapi import GssapiMechanism
+from sasl.msk import MskIamMechanism
+
+export {
+    SaslMechanism,
+    PlainMechanism,
+    ScramMechanism, SCRAM_SHA_256, SCRAM_SHA_512,
+    OAuthBearerMechanism,
+    GssapiMechanism,
+    MskIamMechanism
+}
