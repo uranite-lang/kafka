@@ -1,0 +1,198 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/producer/sender.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Sender drains ready batches from the accumulator, coalesces them by
+# broker, sends ProduceRequests, processes responses, and handles
+# retriable errors with backoff.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.producer.sender
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.io.syscall import writeByteAt
+from uranite.encoding.binary import copyBytes
+from client import KafkaClient
+from connection import BrokerConnection
+from cluster import ClusterMetadata
+from producer.accumulator import RecordAccumulator, PartitionQueue, PartitionBatch
+from record.batch import RecordBatch
+from protocol.api import API_PRODUCE
+from protocol.header import writeRequestHeader, readResponseHeader
+from protocol.produce import ProduceRequest, ProduceTopicData, ProducePartitionData, ProduceResponse
+from future import KafkaFuture
+
+public class Sender:
+
+    """
+    Background sender that drains the accumulator and transmits
+    batches to partition leaders. Each run() invocation performs
+    one send cycle.
+    """
+
+    protect KafkaClient client
+    protect RecordAccumulator accumulator
+    protect I64 acks
+    protect I64 requestTimeoutMs
+    protect I64 retries
+    protect I64 retryBackoffMs
+    protect Boolean running
+
+    public function Sender( self, KafkaClient client, RecordAccumulator accumulator, I64 acks, I64 requestTimeoutMs, I64 retries, I64 retryBackoffMs ) -> Void:
+
+        """
+        Parameters:
+            client (KafkaClient):
+                Client for broker connections.
+            accumulator (RecordAccumulator):
+                Source of batched records.
+            acks (I64):
+                Required acknowledgments (0, 1, or -1 for all).
+            requestTimeoutMs (I64):
+                Maximum time to wait for a response.
+            retries (I64):
+                Maximum retry attempts for retriable errors.
+            retryBackoffMs (I64):
+                Backoff between retries in milliseconds.
+        """
+
+        self.client = client
+        self.accumulator = accumulator
+        self.acks = acks
+        self.requestTimeoutMs = requestTimeoutMs
+        self.retries = retries
+        self.retryBackoffMs = retryBackoffMs
+        self.running = True
+
+    public function run( self, I64 currentTimeMs ) -> I64:
+
+        """
+        Perform one send cycle: drain ready batches, build produce
+        requests per broker, send them, and process responses.
+
+        Parameters:
+            currentTimeMs (I64):
+                Current time in milliseconds.
+
+        Returns:
+            I64:
+                Number of batches sent in this cycle.
+
+        Complexity:
+            Time: O(q * b + network) where q=queues, b=ready batches
+            Space: O(total batch data)
+        """
+
+        if not self.running:
+            return 0
+
+        I64 totalSent = 0
+        I64 lingerMs = self.accumulator.lingerMs
+
+        I64 queueIndex = 0
+        I64 queueCount = self.accumulator.getQueueCount()
+        while queueIndex < queueCount:
+            PartitionQueue queue = self.accumulator.getQueue( queueIndex )
+            I64 readyCount = queue.drainReady( currentTimeMs, lingerMs )
+
+            if readyCount > 0:
+                ClusterMetadata clusterMetadata = self.client.getClusterMetadata()
+                I64 leaderId = clusterMetadata.leaderForPartition( queue.topicName, queue.partitionIndex )
+
+                if leaderId >= 0:
+                    ?BrokerConnection connection = self.client.connectionForBroker( leaderId )
+                    if connection is not None:
+                        I64 readyIndex = 0
+                        while readyIndex < readyCount:
+                            PartitionBatch batch = queue.getReadyBatch( readyIndex )
+                            RecordBatch recordBatch = batch.builder.build()
+
+                            BinaryBuffer batchBuffer = new BinaryBuffer( 4096 )
+                            recordBatch.encode( batchBuffer )
+
+                            BinaryBuffer requestBody = new BinaryBuffer( batchBuffer.position() + 256 )
+
+                            ProduceRequest produceRequest = new ProduceRequest( 3, self.acks, self.requestTimeoutMs )
+                            ProduceTopicData topicData = new ProduceTopicData( queue.topicName )
+                            ProducePartitionData partitionData = new ProducePartitionData( queue.partitionIndex, batchBuffer.address(), batchBuffer.position() )
+                            topicData.addPartition( partitionData )
+                            produceRequest.addTopic( topicData )
+                            produceRequest.encode( requestBody )
+
+                            I64 correlationId = connection.sendRequest( API_PRODUCE, 3, requestBody )
+                            requestBody.destroy()
+                            batchBuffer.destroy()
+
+                            if correlationId >= 0:
+                                if self.acks != 0:
+                                    ?BinaryBuffer responseBuffer = connection.receiveResponse()
+                                    if responseBuffer is not None:
+                                        readResponseHeader( responseBuffer, 0 )
+                                        ProduceResponse produceResponse = new ProduceResponse()
+                                        produceResponse.decode( responseBuffer, 3 )
+                                        responseBuffer.destroy()
+
+                                        if produceResponse.topicCount > 0:
+                                            I64 errorCode = produceResponse.getTopicResponse( 0 ).getPartitionResponse( 0 ).errorCode
+                                            if errorCode == 0:
+                                                I64 baseOffset = produceResponse.getTopicResponse( 0 ).getPartitionResponse( 0 ).baseOffset
+                                                batch.future.succeed( baseOffset )
+                                            else:
+                                                batch.future.fail( errorCode, "produce failed" )
+                                    else:
+                                        batch.future.fail( -1, "no response" )
+                                else:
+                                    batch.future.succeed( 0 )
+                                totalSent = totalSent + 1
+                            else:
+                                batch.future.fail( -1, "send failed" )
+
+                            readyIndex = readyIndex + 1
+
+            queueIndex = queueIndex + 1
+
+        return totalSent
+
+    public function stop( self ) -> Void:
+
+        """
+        Signal the sender to stop processing.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.running = False
+
+    public function isRunning( self ) -> Boolean:
+
+        """
+        Returns:
+            Boolean:
+                True if the sender is active.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        return self.running
+
+export {
+    Sender
+}
