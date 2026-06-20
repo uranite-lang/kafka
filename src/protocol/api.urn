@@ -1,0 +1,188 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/api.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka API key constants matching the broker wire protocol specification.
+# Each constant corresponds to a specific request/response type that can
+# be sent to or received from a Kafka broker.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.api
+
+const I64 API_PRODUCE = 0
+"""Produce records to a topic."""
+
+const I64 API_FETCH = 1
+"""Fetch records from a topic partition."""
+
+const I64 API_LIST_OFFSETS = 2
+"""List available offsets for a topic partition."""
+
+const I64 API_METADATA = 3
+"""Fetch cluster and topic metadata."""
+
+const I64 API_LEADER_AND_ISR = 4
+"""Update partition leadership (controller to broker)."""
+
+const I64 API_STOP_REPLICA = 5
+"""Stop partition replicas (controller to broker)."""
+
+const I64 API_UPDATE_METADATA = 6
+"""Update metadata cache (controller to broker)."""
+
+const I64 API_CONTROLLED_SHUTDOWN = 7
+"""Initiate controlled shutdown."""
+
+const I64 API_OFFSET_COMMIT = 8
+"""Commit consumer group offsets."""
+
+const I64 API_OFFSET_FETCH = 9
+"""Fetch committed consumer group offsets."""
+
+const I64 API_FIND_COORDINATOR = 10
+"""Find the coordinator for a consumer group or transaction."""
+
+const I64 API_JOIN_GROUP = 11
+"""Join a consumer group."""
+
+const I64 API_HEARTBEAT = 12
+"""Send consumer group heartbeat."""
+
+const I64 API_LEAVE_GROUP = 13
+"""Leave a consumer group."""
+
+const I64 API_SYNC_GROUP = 14
+"""Synchronize consumer group state after rebalance."""
+
+const I64 API_DESCRIBE_GROUPS = 15
+"""Describe consumer groups."""
+
+const I64 API_LIST_GROUPS = 16
+"""List consumer groups on a broker."""
+
+const I64 API_SASL_HANDSHAKE = 17
+"""Negotiate SASL authentication mechanism."""
+
+const I64 API_API_VERSIONS = 18
+"""Query supported API versions."""
+
+const I64 API_CREATE_TOPICS = 19
+"""Create new topics."""
+
+const I64 API_DELETE_TOPICS = 20
+"""Delete existing topics."""
+
+const I64 API_DELETE_RECORDS = 21
+"""Delete records before a given offset."""
+
+const I64 API_INIT_PRODUCER_ID = 22
+"""Initialize a producer ID for idempotent/transactional production."""
+
+const I64 API_OFFSET_FOR_LEADER_EPOCH = 23
+"""Fetch offset for a given leader epoch."""
+
+const I64 API_ADD_PARTITIONS_TO_TXN = 24
+"""Add partitions to a transaction."""
+
+const I64 API_ADD_OFFSETS_TO_TXN = 25
+"""Add consumer group offset commits to a transaction."""
+
+const I64 API_END_TXN = 26
+"""Commit or abort a transaction."""
+
+const I64 API_WRITE_TXN_MARKERS = 27
+"""Write transaction markers (coordinator to broker)."""
+
+const I64 API_TXN_OFFSET_COMMIT = 28
+"""Commit offsets within a transaction."""
+
+const I64 API_DESCRIBE_ACLS = 29
+"""Describe access control lists."""
+
+const I64 API_CREATE_ACLS = 30
+"""Create access control lists."""
+
+const I64 API_DELETE_ACLS = 31
+"""Delete access control lists."""
+
+const I64 API_DESCRIBE_CONFIGS = 32
+"""Describe broker/topic configurations."""
+
+const I64 API_ALTER_CONFIGS = 33
+"""Alter broker/topic configurations."""
+
+const I64 API_ALTER_REPLICA_LOG_DIRS = 34
+"""Alter replica log directories."""
+
+const I64 API_DESCRIBE_LOG_DIRS = 35
+"""Describe replica log directories."""
+
+const I64 API_SASL_AUTHENTICATE = 36
+"""Perform SASL authentication exchange."""
+
+const I64 API_CREATE_PARTITIONS = 37
+"""Create additional partitions for a topic."""
+
+const I64 API_CREATE_DELEGATION_TOKEN = 38
+"""Create a delegation token."""
+
+const I64 API_RENEW_DELEGATION_TOKEN = 39
+"""Renew a delegation token."""
+
+const I64 API_EXPIRE_DELEGATION_TOKEN = 40
+"""Expire a delegation token."""
+
+const I64 API_DESCRIBE_DELEGATION_TOKEN = 41
+"""Describe delegation tokens."""
+
+const I64 API_DELETE_GROUPS = 42
+"""Delete consumer groups."""
+
+const I64 API_ELECT_LEADERS = 43
+"""Elect preferred or unclean leaders."""
+
+const I64 API_INCREMENTAL_ALTER_CONFIGS = 44
+"""Incrementally alter configurations."""
+
+const I64 API_ALTER_PARTITION_REASSIGNMENTS = 45
+"""Alter partition reassignments."""
+
+const I64 API_LIST_PARTITION_REASSIGNMENTS = 46
+"""List partition reassignments."""
+
+const I64 API_OFFSET_DELETE = 47
+"""Delete consumer group offsets."""
+
+export {
+    API_PRODUCE, API_FETCH, API_LIST_OFFSETS, API_METADATA,
+    API_LEADER_AND_ISR, API_STOP_REPLICA, API_UPDATE_METADATA,
+    API_CONTROLLED_SHUTDOWN, API_OFFSET_COMMIT, API_OFFSET_FETCH,
+    API_FIND_COORDINATOR, API_JOIN_GROUP, API_HEARTBEAT, API_LEAVE_GROUP,
+    API_SYNC_GROUP, API_DESCRIBE_GROUPS, API_LIST_GROUPS,
+    API_SASL_HANDSHAKE, API_API_VERSIONS, API_CREATE_TOPICS,
+    API_DELETE_TOPICS, API_DELETE_RECORDS, API_INIT_PRODUCER_ID,
+    API_OFFSET_FOR_LEADER_EPOCH, API_ADD_PARTITIONS_TO_TXN,
+    API_ADD_OFFSETS_TO_TXN, API_END_TXN, API_WRITE_TXN_MARKERS,
+    API_TXN_OFFSET_COMMIT, API_DESCRIBE_ACLS, API_CREATE_ACLS,
+    API_DELETE_ACLS, API_DESCRIBE_CONFIGS, API_ALTER_CONFIGS,
+    API_ALTER_REPLICA_LOG_DIRS, API_DESCRIBE_LOG_DIRS,
+    API_SASL_AUTHENTICATE, API_CREATE_PARTITIONS,
+    API_CREATE_DELEGATION_TOKEN, API_RENEW_DELEGATION_TOKEN,
+    API_EXPIRE_DELEGATION_TOKEN, API_DESCRIBE_DELEGATION_TOKEN,
+    API_DELETE_GROUPS, API_ELECT_LEADERS, API_INCREMENTAL_ALTER_CONFIGS,
+    API_ALTER_PARTITION_REASSIGNMENTS, API_LIST_PARTITION_REASSIGNMENTS,
+    API_OFFSET_DELETE
+}
