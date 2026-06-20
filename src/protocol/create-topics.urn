@@ -1,0 +1,368 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 06:00
+# @update 2026-06-20 06:00
+# @github https://github.com/uranite-lang/kafka/src/protocol/create-topics.urn
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka CreateTopics request/response (API key 19). Creates new topics
+# with specified partition count, replication factor, and configuration.
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# any later version.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+
+package kafka.protocol.create_topics
+
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.functions.builtin import ptrToString
+from protocol.types import {
+    writeString, readString,
+    writeNullableString, readNullableString,
+    writeArrayLength, readArrayLength,
+    writeCompactString, readCompactString,
+    writeCompactNullableString, readCompactNullableString,
+    writeCompactArrayLength, readCompactArrayLength,
+    writeTaggedFields, skipTaggedFields
+}
+
+public class NewTopic:
+
+    """
+    Specification for a new topic to create. Includes the topic name,
+    partition count, replication factor, and optional config entries.
+    """
+
+    public String topicName
+    public I64 numPartitions
+    public I64 replicationFactor
+    public I64 configCount
+    public I64 configsAddress
+
+    public function NewTopic( self, String topicName, I64 numPartitions, I64 replicationFactor ) -> Void:
+
+        """
+        Parameters:
+            topicName (String):
+                The name of the topic to create.
+            numPartitions (I64):
+                Number of partitions. Use -1 for broker default.
+            replicationFactor (I64):
+                Replication factor. Use -1 for broker default.
+        """
+
+        self.topicName = topicName
+        self.numPartitions = numPartitions
+        self.replicationFactor = replicationFactor
+        self.configCount = 0
+        self.configsAddress = alloc( 64 )
+
+    public function addConfig( self, String configName, String configValue ) -> Void:
+
+        """
+        Add a configuration entry to the topic specification.
+
+        Parameters:
+            configName (String):
+                The configuration key (e.g., "retention.ms").
+            configValue (String):
+                The configuration value.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 entryAddress = alloc( 16 )
+        I64 nameAddr = addressof configName
+        I64 valueAddr = addressof configValue
+        I64 nameSlot = entryAddress
+        I64 valueSlot = entryAddress + 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" nameSlot, "r" nameAddr ) : clobber( "memory" )
+        asm volatile "movq $1, ($0)" : output() : input( "r" valueSlot, "r" valueAddr ) : clobber( "memory" )
+
+        I64 slotAddress = self.configsAddress + self.configCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" entryAddress ) : clobber( "memory" )
+        self.configCount = self.configCount + 1
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate config storage. """
+
+        if self.configsAddress != 0:
+            I64 cleanupIndex = 0
+            while cleanupIndex < self.configCount:
+                I64 slotAddress = self.configsAddress + cleanupIndex * 8
+                I64 entryAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" slotAddress ) : clobber()
+                dealloc( entryAddress )
+                cleanupIndex = cleanupIndex + 1
+            dealloc( self.configsAddress )
+            self.configsAddress = 0
+
+public class CreateTopicsRequest:
+
+    """
+    Kafka CreateTopics request. Creates one or more topics with the
+    specified parameters.
+    """
+
+    public I64 apiVersion
+    public I64 timeoutMs
+    public Boolean validateOnly
+    public I64 topicCount
+    public I64 topicsAddress
+
+    public function CreateTopicsRequest( self, I64 apiVersion, I64 timeoutMs ) -> Void:
+
+        """
+        Parameters:
+            apiVersion (I64):
+                API version for encoding.
+            timeoutMs (I64):
+                Timeout in milliseconds for topic creation.
+        """
+
+        self.apiVersion = apiVersion
+        self.timeoutMs = timeoutMs
+        self.validateOnly = False
+        self.topicCount = 0
+        self.topicsAddress = alloc( 64 )
+
+    public function addTopic( self, NewTopic topic ) -> Void:
+
+        """
+        Add a topic to create.
+
+        Parameters:
+            topic (NewTopic):
+                The topic specification to add.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 topicPtr = addressof topic
+        I64 slotAddress = self.topicsAddress + self.topicCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" topicPtr ) : clobber( "memory" )
+        self.topicCount = self.topicCount + 1
+
+    public function encode( self, BinaryBuffer buffer ) -> Void:
+
+        """
+        Encode the CreateTopics request body.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Target buffer.
+
+        Complexity:
+            Time: O(t*c) where t=topics, c=config entries
+            Space: O(1)
+        """
+
+        Boolean flexible = self.apiVersion >= 5
+
+        if flexible:
+            writeCompactArrayLength( buffer, self.topicCount )
+        else:
+            writeArrayLength( buffer, self.topicCount )
+
+        I64 topicIndex = 0
+        while topicIndex < self.topicCount:
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            I64 topicPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" topicPtr ) : input( "r" topicSlot ) : clobber()
+            ?NewTopic topic = None
+            asm volatile "movq $1, $0" : output( "=r" topic ) : input( "r" topicPtr ) : clobber()
+
+            if flexible:
+                writeCompactString( buffer, topic.topicName )
+            else:
+                writeString( buffer, topic.topicName )
+
+            buffer.putI32( topic.numPartitions )
+            buffer.putI16( topic.replicationFactor )
+
+            if flexible:
+                writeCompactArrayLength( buffer, -1 )
+            else:
+                writeArrayLength( buffer, -1 )
+
+            if flexible:
+                writeCompactArrayLength( buffer, topic.configCount )
+            else:
+                writeArrayLength( buffer, topic.configCount )
+
+            I64 configIndex = 0
+            while configIndex < topic.configCount:
+                I64 configSlot = topic.configsAddress + configIndex * 8
+                I64 entryAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" configSlot ) : clobber()
+                I64 nameSlot = entryAddress
+                I64 valueSlot = entryAddress + 8
+                I64 namePtr = 0
+                I64 valuePtr = 0
+                asm volatile "movq ($1), $0" : output( "=r" namePtr ) : input( "r" nameSlot ) : clobber()
+                asm volatile "movq ($1), $0" : output( "=r" valuePtr ) : input( "r" valueSlot ) : clobber()
+                String configName = ptrToString( namePtr )
+                String configValue = ptrToString( valuePtr )
+                if flexible:
+                    writeCompactString( buffer, configName )
+                    writeCompactNullableString( buffer, configValue )
+                    writeTaggedFields( buffer )
+                else:
+                    writeString( buffer, configName )
+                    writeNullableString( buffer, configValue )
+                configIndex = configIndex + 1
+
+            if flexible:
+                writeTaggedFields( buffer )
+            topicIndex = topicIndex + 1
+
+        buffer.putI32( self.timeoutMs )
+
+        if self.apiVersion >= 1:
+            if self.validateOnly:
+                buffer.putI8( 1 )
+            else:
+                buffer.putI8( 0 )
+
+        if flexible:
+            writeTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate topic storage. """
+
+        if self.topicsAddress != 0:
+            dealloc( self.topicsAddress )
+            self.topicsAddress = 0
+
+public class CreateTopicResult:
+
+    """
+    Per-topic result from a CreateTopics response.
+    """
+
+    public String topicName
+    public I64 errorCode
+    public ?String errorMessage
+
+    public function CreateTopicResult( self ) -> Void:
+        self.topicName = ""
+        self.errorCode = 0
+        self.errorMessage = None
+
+public class CreateTopicsResponse:
+
+    """
+    Decoded CreateTopics response with per-topic results.
+    """
+
+    public I64 throttleTimeMs
+    public I64 resultCount
+    public I64 resultsAddress
+
+    public function CreateTopicsResponse( self ) -> Void:
+        self.throttleTimeMs = 0
+        self.resultCount = 0
+        self.resultsAddress = 0
+
+    public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
+
+        """
+        Decode a CreateTopics response.
+
+        Parameters:
+            buffer (BinaryBuffer):
+                Source buffer.
+            apiVersion (I64):
+                API version for format selection.
+
+        Complexity:
+            Time: O(n) where n is number of topic results
+            Space: O(n)
+        """
+
+        Boolean flexible = apiVersion >= 5
+
+        if apiVersion >= 2:
+            self.throttleTimeMs = buffer.getI32()
+
+        I64 arrayLength = 0
+        if flexible:
+            arrayLength = readCompactArrayLength( buffer )
+        else:
+            arrayLength = readArrayLength( buffer )
+        if arrayLength < 0:
+            arrayLength = 0
+        self.resultCount = arrayLength
+
+        if arrayLength > 0:
+            self.resultsAddress = alloc( arrayLength * 8 )
+
+        I64 resultIndex = 0
+        while resultIndex < arrayLength:
+            CreateTopicResult result = new CreateTopicResult()
+            if flexible:
+                result.topicName = readCompactString( buffer )
+            else:
+                result.topicName = readString( buffer )
+            result.errorCode = buffer.getI16()
+
+            if apiVersion >= 1:
+                if flexible:
+                    result.errorMessage = readCompactNullableString( buffer )
+                else:
+                    result.errorMessage = readNullableString( buffer )
+
+            if apiVersion >= 5:
+                buffer.getI32()
+                I64 configCount = readCompactArrayLength( buffer )
+                if configCount < 0:
+                    configCount = 0
+                I64 configSkipIndex = 0
+                while configSkipIndex < configCount:
+                    readCompactString( buffer )
+                    readCompactNullableString( buffer )
+                    buffer.getI8()
+                    buffer.getI8()
+                    buffer.getI8()
+                    skipTaggedFields( buffer )
+                    configSkipIndex = configSkipIndex + 1
+
+            if flexible:
+                skipTaggedFields( buffer )
+
+            I64 resultPtr = addressof result
+            I64 resultSlot = self.resultsAddress + resultIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" resultSlot, "r" resultPtr ) : clobber( "memory" )
+            resultIndex = resultIndex + 1
+
+        if flexible:
+            skipTaggedFields( buffer )
+
+    public function destroy( self ) -> Void:
+
+        """ Deallocate result storage. """
+
+        if self.resultsAddress != 0:
+            dealloc( self.resultsAddress )
+            self.resultsAddress = 0
+
+export {
+    NewTopic,
+    CreateTopicsRequest,
+    CreateTopicResult,
+    CreateTopicsResponse
+}
