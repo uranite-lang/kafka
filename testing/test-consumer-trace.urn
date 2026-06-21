@@ -1,0 +1,344 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.binary import readI32Be, readI16Be, writeI16Be, writeI32Be, copyBytes
+from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
+from uranite.functions.builtin import equals
+from uranite.datetime.datetime import currentTimeNanos
+
+from structs import parseIpv4String
+from client import KafkaClient
+from connection import BrokerConnection
+from cluster import ClusterMetadata
+from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
+from protocol.api import {
+    API_FIND_COORDINATOR, API_JOIN_GROUP, API_SYNC_GROUP,
+    API_HEARTBEAT, API_LIST_OFFSETS, API_FETCH
+}
+from protocol.header import readResponseHeader
+from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
+from protocol.sync-group import SyncGroupRequest, SyncGroupAssignment, SyncGroupResponse
+from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsResponse
+from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchResponse
+
+function main() -> I64:
+    puts( "=== consumer trace debug ===" )
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+
+    KafkaClient client = new KafkaClient( "trace-consumer" )
+    client.bootstrap( brokerIpAddress, 9092 )
+    puts( "1. client bootstrapped" )
+
+    # Step 1: FindCoordinator
+    ?BrokerConnection connection = client.leastLoadedConnection()
+    if connection is None:
+        puts( "FAIL: no connection" )
+        return 1
+    puts( "2. got connection" )
+
+    BinaryBuffer findBody = new BinaryBuffer( 256 )
+    FindCoordinatorRequest findReq = new FindCoordinatorRequest( "trace-group", 0, 0 )
+    findReq.encode( findBody )
+    I64 findCorrId = connection.sendRequest( API_FIND_COORDINATOR, 0, findBody )
+    findBody.destroy()
+    puts( "3. FindCoordinator sent, corrId:", findCorrId )
+
+    if findCorrId < 0:
+        puts( "FAIL: sendRequest returned <0" )
+        return 1
+
+    ?BinaryBuffer maybeFindResp = connection.receiveResponse()
+    if maybeFindResp is None:
+        puts( "FAIL: FindCoordinator no response" )
+        return 1
+    BinaryBuffer findRespBuf = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" findRespBuf ) : input( "r" maybeFindResp ) : clobber()
+
+    readResponseHeader( findRespBuf, 0 )
+    FindCoordinatorResponse findResp = new FindCoordinatorResponse()
+    findResp.decode( findRespBuf, 0 )
+    findRespBuf.destroy()
+    puts( "4. FindCoordinator errorCode:", findResp.errorCode, "nodeId:", findResp.nodeId )
+
+    if findResp.errorCode != 0:
+        puts( "FAIL: FindCoordinator error" )
+        return 1
+
+    I64 coordinatorBrokerId = findResp.nodeId
+
+    # Step 2: JoinGroup
+    ?BrokerConnection coordConn = client.connectionForBroker( coordinatorBrokerId )
+    if coordConn is None:
+        puts( "FAIL: no connection to coordinator broker", coordinatorBrokerId )
+        return 1
+    puts( "5. got coordinator connection" )
+
+    # Build JoinGroup metadata (subscription metadata: version=0, topics=["testing"])
+    String topicName = "testing"
+    I64 topicNameLength = stringLen( topicName )
+    I64 metadataSize = 2 + 4 + 2 + topicNameLength
+    I64 metadataAddress = alloc( metadataSize )
+    I64 metadataOffset = 0
+    writeI16Be( metadataAddress, metadataOffset, 0 )
+    metadataOffset = metadataOffset + 2
+    writeI32Be( metadataAddress, metadataOffset, 1 )
+    metadataOffset = metadataOffset + 4
+    writeI16Be( metadataAddress, metadataOffset, topicNameLength )
+    metadataOffset = metadataOffset + 2
+    I64 topicNameAddr = stringToPtr( topicName )
+    copyBytes( topicNameAddr, 0, metadataAddress, metadataOffset, topicNameLength )
+    metadataOffset = metadataOffset + topicNameLength
+
+    BinaryBuffer joinBody = new BinaryBuffer( 1024 )
+    JoinGroupRequest joinReq = new JoinGroupRequest( 1, "trace-group", 10000, 60000, "", "consumer" )
+    JoinGroupProtocol rangeProto = new JoinGroupProtocol( "range", metadataAddress, metadataOffset )
+    joinReq.addProtocol( rangeProto )
+    joinReq.encode( joinBody )
+    dealloc( metadataAddress )
+
+    I64 joinCorrId = coordConn.sendRequest( API_JOIN_GROUP, 1, joinBody )
+    joinBody.destroy()
+    puts( "6. JoinGroup sent, corrId:", joinCorrId )
+
+    if joinCorrId < 0:
+        puts( "FAIL: JoinGroup sendRequest returned <0" )
+        return 1
+
+    ?BinaryBuffer maybeJoinResp = coordConn.receiveResponse()
+    if maybeJoinResp is None:
+        puts( "FAIL: JoinGroup no response" )
+        return 1
+    BinaryBuffer joinRespBuf = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" joinRespBuf ) : input( "r" maybeJoinResp ) : clobber()
+
+    readResponseHeader( joinRespBuf, 0 )
+    JoinGroupResponse joinResp = new JoinGroupResponse()
+    joinResp.decode( joinRespBuf, 1 )
+    joinRespBuf.destroy()
+    puts( "7. JoinGroup errorCode:", joinResp.errorCode )
+    puts( "   generationId:", joinResp.generationId )
+    puts( "   memberId len:", stringLen( joinResp.memberId ) )
+    puts( "   leaderId len:", stringLen( joinResp.leaderId ) )
+    Boolean isLeader = equals( joinResp.memberId, joinResp.leaderId )
+    puts( "   isLeader:", isLeader )
+
+    if joinResp.errorCode != 0:
+        puts( "FAIL: JoinGroup error code", joinResp.errorCode )
+        return 1
+
+    # Step 3: SyncGroup (as leader, assign all 3 partitions to self)
+    I64 assignmentAddress = alloc( 1024 )
+    I64 assignOffset = 0
+    writeI16Be( assignmentAddress, assignOffset, 0 )
+    assignOffset = assignOffset + 2
+    writeI32Be( assignmentAddress, assignOffset, 1 )
+    assignOffset = assignOffset + 4
+
+    writeI16Be( assignmentAddress, assignOffset, topicNameLength )
+    assignOffset = assignOffset + 2
+    copyBytes( topicNameAddr, 0, assignmentAddress, assignOffset, topicNameLength )
+    assignOffset = assignOffset + topicNameLength
+
+    writeI32Be( assignmentAddress, assignOffset, 3 )
+    assignOffset = assignOffset + 4
+    writeI32Be( assignmentAddress, assignOffset, 0 )
+    assignOffset = assignOffset + 4
+    writeI32Be( assignmentAddress, assignOffset, 1 )
+    assignOffset = assignOffset + 4
+    writeI32Be( assignmentAddress, assignOffset, 2 )
+    assignOffset = assignOffset + 4
+
+    BinaryBuffer syncBody = new BinaryBuffer( 4096 )
+    SyncGroupRequest syncReq = new SyncGroupRequest( 1, "trace-group", joinResp.generationId, joinResp.memberId )
+
+    if isLeader:
+        SyncGroupAssignment selfAssign = new SyncGroupAssignment( joinResp.memberId, assignmentAddress, assignOffset )
+        syncReq.addAssignment( selfAssign )
+        puts( "8. leader: added assignment with", assignOffset, "bytes" )
+
+    syncReq.encode( syncBody )
+    I64 syncCorrId = coordConn.sendRequest( API_SYNC_GROUP, 1, syncBody )
+    syncBody.destroy()
+    dealloc( assignmentAddress )
+    puts( "9. SyncGroup sent, corrId:", syncCorrId )
+
+    if syncCorrId < 0:
+        puts( "FAIL: SyncGroup sendRequest <0" )
+        return 1
+
+    ?BinaryBuffer maybeSyncResp = coordConn.receiveResponse()
+    if maybeSyncResp is None:
+        puts( "FAIL: SyncGroup no response" )
+        return 1
+    BinaryBuffer syncRespBuf = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" syncRespBuf ) : input( "r" maybeSyncResp ) : clobber()
+
+    readResponseHeader( syncRespBuf, 0 )
+    SyncGroupResponse syncResp = new SyncGroupResponse()
+    syncResp.decode( syncRespBuf, 1 )
+    syncRespBuf.destroy()
+    puts( "10. SyncGroup errorCode:", syncResp.errorCode )
+    puts( "    assignmentLength:", syncResp.assignmentLength )
+
+    if syncResp.errorCode != 0:
+        puts( "FAIL: SyncGroup error" )
+        return 1
+
+    # Parse assignment
+    SubscriptionState subscription = new SubscriptionState( OFFSET_RESET_EARLIEST )
+    subscription.subscribe( topicName )
+
+    if syncResp.assignmentLength >= 6:
+        I64 parseOff = 2
+        I64 topicCount = readI32Be( syncResp.assignmentAddress, parseOff )
+        parseOff = parseOff + 4
+        puts( "11. assignment topicCount:", topicCount )
+
+        I64 topicNamesAddr = alloc( 256 * 8 )
+        I64 partIndicesAddr = alloc( 256 * 8 )
+        I64 totalAssigns = 0
+
+        I64 tIdx = 0
+        while tIdx < topicCount:
+            I64 tNameLen = readI16Be( syncResp.assignmentAddress, parseOff )
+            parseOff = parseOff + 2
+            I64 tNameCopy = alloc( tNameLen + 1 )
+            copyBytes( syncResp.assignmentAddress, parseOff, tNameCopy, 0, tNameLen )
+            writeByteAt( tNameCopy, tNameLen, 0 )
+            parseOff = parseOff + tNameLen
+            I64 pCount = readI32Be( syncResp.assignmentAddress, parseOff )
+            parseOff = parseOff + 4
+            puts( "    topic", tIdx, "partitions:", pCount )
+            I64 pIdx = 0
+            while pIdx < pCount:
+                I64 partId = readI32Be( syncResp.assignmentAddress, parseOff )
+                parseOff = parseOff + 4
+                puts( "      partition:", partId )
+                I64 tSlot = topicNamesAddr + totalAssigns * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" tSlot, "r" tNameCopy ) : clobber( "memory" )
+                I64 pSlot = partIndicesAddr + totalAssigns * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" pSlot, "r" partId ) : clobber( "memory" )
+                totalAssigns = totalAssigns + 1
+                pIdx = pIdx + 1
+            tIdx = tIdx + 1
+
+        subscription.assignFromCoordinator( topicNamesAddr, partIndicesAddr, totalAssigns )
+        dealloc( topicNamesAddr )
+        dealloc( partIndicesAddr )
+    else:
+        puts( "11. assignment too short:", syncResp.assignmentLength )
+        return 1
+
+    puts( "12. assignedPartitionCount:", subscription.getAssignedPartitionCount() )
+    puts( "    partitionsNeedingReset:", subscription.partitionsNeedingReset() )
+
+    # Step 4: ListOffsets for each partition (reset to EARLIEST)
+    I64 resetIndex = 0
+    while resetIndex < subscription.getAssignedPartitionCount():
+        TopicPartitionState partState = subscription.getAssignedPartition( resetIndex )
+        puts( "13. resetting partition", partState.partitionIndex, "strategy:", partState.resetStrategy )
+
+        ClusterMetadata clusterMeta = client.getClusterMetadata()
+        I64 leaderId = clusterMeta.leaderForPartition( topicName, partState.partitionIndex )
+        puts( "    leaderId:", leaderId )
+
+        if leaderId >= 0:
+            ?BrokerConnection leaderConn = client.connectionForBroker( leaderId )
+            if leaderConn is not None:
+                BinaryBuffer listBody = new BinaryBuffer( 256 )
+                ListOffsetsRequest listReq = new ListOffsetsRequest( 1 )
+                ListOffsetsTopic listTopic = new ListOffsetsTopic( topicName )
+                ListOffsetsPartition listPart = new ListOffsetsPartition( partState.partitionIndex, -2 )
+                listTopic.addPartition( listPart )
+                listReq.addTopic( listTopic )
+                listReq.encode( listBody )
+
+                I64 listCorrId = leaderConn.sendRequest( API_LIST_OFFSETS, 1, listBody )
+                listBody.destroy()
+                puts( "    ListOffsets corrId:", listCorrId )
+
+                if listCorrId >= 0:
+                    ?BinaryBuffer maybeListResp = leaderConn.receiveResponse()
+                    if maybeListResp is not None:
+                        BinaryBuffer listRespBuf = new BinaryBuffer( 1 )
+                        asm volatile "movq $1, $0" : output( "=r" listRespBuf ) : input( "r" maybeListResp ) : clobber()
+                        readResponseHeader( listRespBuf, 0 )
+                        ListOffsetsResponse listResp = new ListOffsetsResponse()
+                        listResp.decode( listRespBuf, 1 )
+                        listRespBuf.destroy()
+
+                        if listResp.topicCount > 0:
+                            I64 resolvedOffset = listResp.getTopicResponse( 0 ).getPartitionResponse( 0 ).offset
+                            I64 partErrorCode = listResp.getTopicResponse( 0 ).getPartitionResponse( 0 ).errorCode
+                            puts( "    resolvedOffset:", resolvedOffset, "errorCode:", partErrorCode )
+                            if resolvedOffset >= 0:
+                                partState.seekTo( resolvedOffset )
+                                puts( "    seeked to:", resolvedOffset )
+                        else:
+                            puts( "    ListOffsets 0 topics in response" )
+                    else:
+                        puts( "    ListOffsets no response" )
+                else:
+                    puts( "    ListOffsets send failed" )
+            else:
+                puts( "    no connection to leader" )
+        else:
+            puts( "    no leader for partition" )
+        resetIndex = resetIndex + 1
+
+    puts( "14. after reset - partitionsNeedingReset:", subscription.partitionsNeedingReset() )
+
+    # Step 5: Fetch from partition 0
+    I64 fetchIdx = 0
+    while fetchIdx < subscription.getAssignedPartitionCount():
+        TopicPartitionState fetchPartState = subscription.getAssignedPartition( fetchIdx )
+        puts( "15. partition", fetchPartState.partitionIndex, "hasValidPosition:", fetchPartState.hasValidPosition(), "position:", fetchPartState.position )
+
+        if fetchPartState.hasValidPosition():
+            ClusterMetadata fetchClusterMeta = client.getClusterMetadata()
+            I64 fetchLeaderId = fetchClusterMeta.leaderForPartition( topicName, fetchPartState.partitionIndex )
+            ?BrokerConnection fetchConn = client.connectionForBroker( fetchLeaderId )
+
+            if fetchConn is not None:
+                BinaryBuffer fetchBody = new BinaryBuffer( 512 )
+                FetchRequest fetchReq = new FetchRequest( 4, 500, 1, 52428800 )
+                FetchTopicData fetchTopic = new FetchTopicData( topicName )
+                FetchPartitionData fetchPart = new FetchPartitionData( fetchPartState.partitionIndex, fetchPartState.position, 1048576 )
+                fetchTopic.addPartition( fetchPart )
+                fetchReq.addTopic( fetchTopic )
+                fetchReq.encode( fetchBody )
+
+                I64 fetchCorrId = fetchConn.sendRequest( API_FETCH, 4, fetchBody )
+                fetchBody.destroy()
+                puts( "    Fetch corrId:", fetchCorrId )
+
+                if fetchCorrId >= 0:
+                    ?BinaryBuffer maybeFetchResp = fetchConn.receiveResponse()
+                    if maybeFetchResp is not None:
+                        BinaryBuffer fetchRespBuf = new BinaryBuffer( 1 )
+                        asm volatile "movq $1, $0" : output( "=r" fetchRespBuf ) : input( "r" maybeFetchResp ) : clobber()
+                        readResponseHeader( fetchRespBuf, 0 )
+                        FetchResponse fetchResp = new FetchResponse()
+                        fetchResp.decode( fetchRespBuf, 4 )
+                        puts( "    topicCount:", fetchResp.topicCount )
+                        if fetchResp.topicCount > 0:
+                            I64 partCount = fetchResp.getTopicResponse( 0 ).partitionCount
+                            puts( "    partCount:", partCount )
+                            if partCount > 0:
+                                I64 fetchErrorCode = fetchResp.getTopicResponse( 0 ).getPartitionResponse( 0 ).errorCode
+                                I64 highWatermark = fetchResp.getTopicResponse( 0 ).getPartitionResponse( 0 ).highWatermark
+                                I64 batchLength = fetchResp.getTopicResponse( 0 ).getPartitionResponse( 0 ).recordBatchLength
+                                puts( "    errorCode:", fetchErrorCode, "hwm:", highWatermark, "batchLen:", batchLength )
+                    else:
+                        puts( "    Fetch no response" )
+                else:
+                    puts( "    Fetch send failed" )
+
+        fetchIdx = fetchIdx + 1
+
+    client.close()
+    puts( "=== done ===" )
+    return 0
