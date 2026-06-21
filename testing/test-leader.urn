@@ -1,0 +1,33 @@
+package testing
+
+from uranite.io.console import puts
+from structs import parseIpv4String
+from client import KafkaClient
+from cluster import ClusterMetadata
+
+function main() -> I64:
+    puts( "=== leaderForPartition test ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+
+    KafkaClient client = new KafkaClient( "leader-test" )
+    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    puts( "1. bootstrap:", bootOk )
+    if not bootOk:
+        return 1
+
+    ClusterMetadata metadata = client.getClusterMetadata()
+    puts( "2. brokerCount:", metadata.getBrokerCount() )
+
+    I64 partCount = metadata.partitionCountForTopic( "testing" )
+    puts( "3. partitions:", partCount )
+
+    I64 partIndex = 0
+    while partIndex < partCount:
+        I64 leaderId = metadata.leaderForPartition( "testing", partIndex )
+        puts( "4. partition", partIndex, "leader:", leaderId )
+        partIndex = partIndex + 1
+
+    client.close()
+    puts( "done" )
+    return 0
