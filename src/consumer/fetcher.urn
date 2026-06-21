@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/fetcher.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/fetcher.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -32,8 +32,8 @@ from cluster import ClusterMetadata
 from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
 from protocol.api import API_FETCH, API_LIST_OFFSETS
 from protocol.header import readResponseHeader
-from protocol.fetch import FetchRequest, FetchResponse
-from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsResponse
+from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchPartitionResponse, FetchTopicResponse, FetchResponse
+from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsPartitionResponse, ListOffsetsTopicResponse, ListOffsetsResponse
 from record.memory-records import MemoryRecords, BatchEntry
 from record.batch import RecordBatch
 from record.record import KafkaRecord
@@ -342,8 +342,11 @@ public class Fetcher:
             return
 
         BinaryBuffer requestBody = new BinaryBuffer( 512 )
-        FetchRequest fetchRequest = new FetchRequest( 4, -1, self.fetchMaxWaitMs, self.fetchMinBytes, self.fetchMaxBytes )
-        fetchRequest.addPartition( partitionState.topicName, partitionState.partitionIndex, partitionState.position, self.maxPartitionFetchBytes )
+        FetchRequest fetchRequest = new FetchRequest( 4, self.fetchMaxWaitMs, self.fetchMinBytes, self.fetchMaxBytes )
+        FetchTopicData fetchTopic = new FetchTopicData( partitionState.topicName )
+        FetchPartitionData fetchPartition = new FetchPartitionData( partitionState.partitionIndex, partitionState.position, self.maxPartitionFetchBytes )
+        fetchTopic.addPartition( fetchPartition )
+        fetchRequest.addTopic( fetchTopic )
         fetchRequest.encode( requestBody )
 
         I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
@@ -357,8 +360,8 @@ public class Fetcher:
             return
 
         readResponseHeader( responseBuffer, 0 )
-        FetchResponse fetchResponse = new FetchResponse( 4 )
-        fetchResponse.decode( responseBuffer, 0 )
+        FetchResponse fetchResponse = new FetchResponse()
+        fetchResponse.decode( responseBuffer, 4 )
 
         if fetchResponse.topicCount > 0:
             I64 topicIdx = 0
@@ -371,11 +374,11 @@ public class Fetcher:
 
                     if errorCode == 0:
                         partitionState.highWatermark = highWatermark
-                        I64 recordsAddress = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsAddress
-                        I64 recordsLength = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsLength
+                        I64 recordBatchAddress = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordBatchAddress
+                        I64 recordBatchLength = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordBatchLength
 
-                        if recordsLength > 0:
-                            self.parseRecords( partitionState, recordsAddress, recordsLength )
+                        if recordBatchLength > 0:
+                            self.parseRecords( partitionState, recordBatchAddress, recordBatchLength )
                     else:
                         if errorCode == 1:
                             self.handleOffsetOutOfRange( partitionState )
@@ -385,7 +388,7 @@ public class Fetcher:
 
         responseBuffer.destroy()
 
-    protect function parseRecords( self, TopicPartitionState partitionState, I64 recordsAddress, I64 recordsLength ) -> Void:
+    protect function parseRecords( self, TopicPartitionState partitionState, I64 recordBatchAddress, I64 recordBatchLength ) -> Void:
 
         """
         Parse raw record data into ConsumerRecords and advance
@@ -394,9 +397,9 @@ public class Fetcher:
         Parameters:
             partitionState (TopicPartitionState):
                 Partition being fetched.
-            recordsAddress (I64):
+            recordBatchAddress (I64):
                 Address of raw record bytes.
-            recordsLength (I64):
+            recordBatchLength (I64):
                 Length of record data.
 
         Complexity:
@@ -404,14 +407,14 @@ public class Fetcher:
             Space: O(r)
         """
 
-        MemoryRecords memoryRecords = new MemoryRecords( recordsAddress, recordsLength )
-        memoryRecords.parse()
+        MemoryRecords memoryRecords = new MemoryRecords( recordBatchAddress, recordBatchLength, False )
+        I64 parsedBatchCount = memoryRecords.parse()
 
         I64 highestOffset = partitionState.position
         I64 batchIndex = 0
 
-        while batchIndex < memoryRecords.batchCount:
-            BatchEntry batchEntry = memoryRecords.getBatch( batchIndex )
+        while batchIndex < parsedBatchCount:
+            BatchEntry batchEntry = memoryRecords.getBatchEntry( batchIndex )
 
             if batchEntry.batchType == 2:
                 ?RecordBatch batch = None
@@ -499,7 +502,7 @@ public class Fetcher:
             return
 
         BinaryBuffer requestBody = new BinaryBuffer( 256 )
-        ListOffsetsRequest listRequest = new ListOffsetsRequest( 1, -1 )
+        ListOffsetsRequest listRequest = new ListOffsetsRequest( 1 )
         ListOffsetsTopic listTopic = new ListOffsetsTopic( partitionState.topicName )
         ListOffsetsPartition listPartition = new ListOffsetsPartition( partitionState.partitionIndex, timestampTarget )
         listTopic.addPartition( listPartition )
@@ -517,8 +520,8 @@ public class Fetcher:
             return
 
         readResponseHeader( responseBuffer, 0 )
-        ListOffsetsResponse listResponse = new ListOffsetsResponse( 1 )
-        listResponse.decode( responseBuffer, 0 )
+        ListOffsetsResponse listResponse = new ListOffsetsResponse()
+        listResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if listResponse.topicCount > 0:
