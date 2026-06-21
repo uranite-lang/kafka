@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/producer/sender.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/producer/sender.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -157,11 +157,15 @@ public class Sender:
                                         batch.future.fail( -1, "no response" )
                                 else:
                                     batch.future.succeed( 0 )
+                                batch.sent = True
                                 totalSent = totalSent + 1
                             else:
                                 batch.future.fail( -1, "send failed" )
+                                batch.sent = True
 
                             readyIndex = readyIndex + 1
+
+                queue.removeSentBatches()
 
             queueIndex = queueIndex + 1
 
