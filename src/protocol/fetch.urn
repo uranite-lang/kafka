@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/fetch.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/fetch.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -358,6 +358,31 @@ public class FetchTopicResponse:
         self.partitionCount = 0
         self.partitionsAddress = 0
 
+    public function getPartitionResponse( self, I64 partitionIndex ) -> FetchPartitionResponse:
+
+        """
+        Retrieve a partition response by index.
+
+        Parameters:
+            partitionIndex (I64):
+                Zero-based index.
+
+        Returns:
+            FetchPartitionResponse:
+                Partition response at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.partitionsAddress + partitionIndex * 8
+        I64 respPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" respPtr ) : input( "r" slot ) : clobber()
+        ?FetchPartitionResponse response = None
+        asm volatile "movq $1, $0" : output( "=r" response ) : input( "r" respPtr ) : clobber()
+        return response
+
     public function destroy( self ) -> Void:
 
         """
@@ -396,6 +421,31 @@ public class FetchResponse:
         self.sessionId = 0
         self.topicCount = 0
         self.topicsAddress = 0
+
+    public function getTopicResponse( self, I64 topicIndex ) -> FetchTopicResponse:
+
+        """
+        Retrieve a topic response by index.
+
+        Parameters:
+            topicIndex (I64):
+                Zero-based index.
+
+        Returns:
+            FetchTopicResponse:
+                Topic response at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.topicsAddress + topicIndex * 8
+        I64 respPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" respPtr ) : input( "r" slot ) : clobber()
+        ?FetchTopicResponse response = None
+        asm volatile "movq $1, $0" : output( "=r" response ) : input( "r" respPtr ) : clobber()
+        return response
 
     public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
 
