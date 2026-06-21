@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/connection.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/connection.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -33,6 +33,8 @@ from uranite.os.sync.spinlock import Spinlock
 from uranite.io.syscall import readByteAt, writeByteAt
 from uranite.encoding.binary import copyBytes
 from uranite.net.socket import socketCreate, socketConnect, socketSend, socketRecv, socketClose, tcpConnect, buildSockaddrIn
+from uranite.os.syscall.invoke import syscall6
+from uranite.os.syscall.result import SyscallResult
 from uranite.net.tls import TlsSocket
 from protocol.header import writeRequestHeader, readResponseHeader
 from protocol.api import API_API_VERSIONS, API_SASL_HANDSHAKE, API_SASL_AUTHENTICATE
@@ -484,7 +486,10 @@ public class BrokerConnection:
 
         I64 totalSent = 0
         while totalSent < dataLength:
-            I64 bytesSent = socketSend( self.socketFd, dataAddress + totalSent, dataLength - totalSent, 0 )
+            SyscallResult sendResult = syscall6( 44, self.socketFd, dataAddress + totalSent, dataLength - totalSent, 16384, 0, 0 )
+            if sendResult.isError():
+                return False
+            I64 bytesSent = sendResult.value()
             if bytesSent <= 0:
                 return False
             totalSent = totalSent + bytesSent
