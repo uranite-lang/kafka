@@ -1,0 +1,73 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.encoding.buffer import BinaryBuffer
+from structs import parseIpv4String
+from client import KafkaClient
+from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from admin.types import NewTopic
+from protocol.api import API_CREATE_TOPICS
+from protocol.header import readResponseHeader
+from protocol.create-topics import CreateTopicsRequest, CreateTopicsResponse, CreateTopicResult
+
+function main() -> I64:
+    puts( "=== admin debug ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    KafkaClient client = new KafkaClient( "debug-admin" )
+
+    puts( "1. bootstrapping..." )
+    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    puts( "2. bootstrap:", bootOk )
+
+    if not bootOk:
+        puts( "FAIL: bootstrap" )
+        return 1
+
+    puts( "3. getting connection..." )
+    ?BrokerConnection connection = client.leastLoadedConnection()
+    if connection is None:
+        puts( "FAIL: no connection" )
+        return 1
+
+    puts( "4. connection ready:", connection.isReady() )
+
+    BinaryBuffer requestBody = new BinaryBuffer( 1024 )
+    NewTopic topicSpec = new NewTopic( "testing", 3, 1 )
+    CreateTopicsRequest createRequest = new CreateTopicsRequest( 0, 30000 )
+    createRequest.addTopic( topicSpec )
+    createRequest.encode( requestBody )
+    puts( "5. body position:", requestBody.position() )
+
+    I64 correlationId = connection.sendRequest( API_CREATE_TOPICS, 0, requestBody )
+    puts( "6. correlationId:", correlationId )
+    requestBody.destroy()
+
+    if correlationId < 0:
+        puts( "FAIL: sendRequest" )
+        client.close()
+        return 1
+
+    puts( "7. receiving response..." )
+    ?BinaryBuffer responseBuffer = connection.receiveResponse()
+    if responseBuffer is None:
+        puts( "FAIL: receiveResponse" )
+        client.close()
+        return 1
+
+    I64 responseCorrelationId = responseBuffer.getI32()
+    puts( "8. response correlationId:", responseCorrelationId )
+    CreateTopicsResponse createResponse = new CreateTopicsResponse()
+    createResponse.decode( responseBuffer, 0 )
+    puts( "10. resultCount:", createResponse.resultCount )
+
+    if createResponse.resultCount > 0:
+        CreateTopicResult result = createResponse.getTopicResult( 0 )
+        puts( "11. errorCode:", result.errorCode )
+        puts( "12. topicName:", result.topicName )
+    else:
+        puts( "11. no results" )
+    topicSpec.destroy()
+    client.close()
+    puts( "done" )
+    return 0
