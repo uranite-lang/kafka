@@ -1,0 +1,83 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.memory.allocator import alloc, dealloc
+from uranite.encoding.binary import copyBytes, readI32Be
+from uranite.io.syscall import readByteAt
+from uranite.net.socket import socketRecv
+
+from structs import parseIpv4String
+from connection import BrokerConnection, SECURITY_PLAINTEXT
+from protocol.api import API_METADATA
+from protocol.header import writeRequestHeader, readResponseHeader
+from protocol.metadata import MetadataRequest, MetadataResponse
+
+function main() -> I64:
+    puts( "=== bootstrap debug ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
+
+    Boolean connected = connection.connect()
+    puts( "1. connected:", connected )
+    if not connected:
+        return 1
+
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "2. version ok:", versionOk )
+    if not versionOk:
+        return 1
+
+    connection.connectionState = 7
+    puts( "3. sending metadata request..." )
+    BinaryBuffer requestBody = new BinaryBuffer( 256 )
+    MetadataRequest metadataRequest = new MetadataRequest( 1 )
+    metadataRequest.encode( requestBody )
+    puts( "4. encoded, position:", requestBody.position() )
+
+    I64 correlationId = connection.sendRequest( API_METADATA, 1, requestBody )
+    puts( "5. correlation id:", correlationId )
+    requestBody.destroy()
+
+    if correlationId < 0:
+        puts( "FAIL: sendRequest" )
+        return 1
+
+    puts( "6. receiving raw response..." )
+
+    I64 recvBufAddress = alloc( 4 )
+    I64 headerBytesRead = 0
+    while headerBytesRead < 4:
+        I64 bytesReceived = socketRecv( connection.socketFd, recvBufAddress + headerBytesRead, 4 - headerBytesRead, 0 )
+        if bytesReceived <= 0:
+            puts( "FAIL: recv header" )
+            return 1
+        headerBytesRead = headerBytesRead + bytesReceived
+
+    I64 byte0 = readByteAt( recvBufAddress, 0 )
+    I64 byte1 = readByteAt( recvBufAddress, 1 )
+    I64 byte2 = readByteAt( recvBufAddress, 2 )
+    I64 byte3 = readByteAt( recvBufAddress, 3 )
+    I64 responseLength = ( byte0 << 24 ) | ( byte1 << 16 ) | ( byte2 << 8 ) | byte3
+    puts( "7. response length:", responseLength )
+
+    I64 responseDataAddress = alloc( responseLength )
+    I64 totalRead = 0
+    while totalRead < responseLength:
+        I64 chunkSize = responseLength - totalRead
+        I64 bytesReceived = socketRecv( connection.socketFd, responseDataAddress + totalRead, chunkSize, 0 )
+        if bytesReceived <= 0:
+            puts( "FAIL: recv data" )
+            return 1
+        totalRead = totalRead + bytesReceived
+    puts( "8. received", totalRead, "bytes" )
+
+    I64 corrId = readI32Be( responseDataAddress, 0 )
+    puts( "9. correlation id:", corrId )
+
+    dealloc( recvBufAddress )
+    dealloc( responseDataAddress )
+    connection.destroy()
+    puts( "10. done" )
+    return 0
