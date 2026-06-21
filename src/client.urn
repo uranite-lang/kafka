@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/client.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/client.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -127,6 +127,8 @@ public class KafkaClient:
             if not authOk:
                 connection.destroy()
                 return False
+        else:
+            connection.connectionState = STATE_READY
 
         self.addConnection( connection )
 
@@ -181,6 +183,8 @@ public class KafkaClient:
             ?BrokerInfo brokerInfoRef = None
             asm volatile "movq $1, $0" : output( "=r" brokerInfoRef ) : input( "r" brokerInfoRawPtr ) : clobber()
             I64 brokerIpAddress = parseIpv4String( brokerInfoRef.host )
+            if brokerIpAddress == 0:
+                brokerIpAddress = connection.ipAddress
             BrokerMetadata broker = new BrokerMetadata(
                 brokerInfoRef.nodeId,
                 brokerIpAddress,
@@ -282,6 +286,8 @@ public class KafkaClient:
             if not authOk:
                 newConnection.destroy()
                 return None
+        else:
+            newConnection.connectionState = STATE_READY
 
         self.addConnection( newConnection )
         return newConnection
