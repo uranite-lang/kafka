@@ -1,0 +1,62 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.encoding.buffer import BinaryBuffer
+from structs import parseIpv4String
+from connection import BrokerConnection
+from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchPartitionResponse, FetchTopicResponse, FetchResponse
+from protocol.header import readResponseHeader
+from protocol.api import API_FETCH
+
+function main() -> I64:
+    puts( "=== simple fetch ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, 0, "simple-fetch", 0 )
+    Boolean connected = connection.connect()
+    puts( "1. connected:", connected )
+
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "2. apiVersions:", versionOk )
+
+    connection.connectionState = 7
+
+    BinaryBuffer requestBody = new BinaryBuffer( 512 )
+    FetchRequest fetchRequest = new FetchRequest( 4, 5000, 1, 52428800 )
+    FetchTopicData fetchTopic = new FetchTopicData( "testing" )
+    FetchPartitionData fetchPartition = new FetchPartitionData( 0, 0, 1048576 )
+    fetchTopic.addPartition( fetchPartition )
+    fetchRequest.addTopic( fetchTopic )
+    fetchRequest.encode( requestBody )
+
+    I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
+    requestBody.destroy()
+    puts( "3. correlationId:", correlationId )
+
+    ?BinaryBuffer maybeResponse = connection.receiveResponse()
+    BinaryBuffer responseBuffer = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" responseBuffer ) : input( "r" maybeResponse ) : clobber()
+
+    puts( "4. response size:", responseBuffer.position() )
+
+    readResponseHeader( responseBuffer, 0 )
+    FetchResponse fetchResponse = new FetchResponse()
+    fetchResponse.decode( responseBuffer, 4 )
+
+    puts( "5. topicCount:", fetchResponse.topicCount )
+
+    if fetchResponse.topicCount > 0:
+        FetchTopicResponse topicResp = fetchResponse.getTopicResponse( 0 )
+        puts( "6. partitionCount:", topicResp.partitionCount )
+
+        if topicResp.partitionCount > 0:
+            FetchPartitionResponse partResp = topicResp.getPartitionResponse( 0 )
+            puts( "7. partIndex:", partResp.partitionIndex )
+            puts( "8. errorCode:", partResp.errorCode )
+            puts( "9. highWatermark:", partResp.highWatermark )
+            puts( "10. recordBatchLength:", partResp.recordBatchLength )
+
+    connection.destroy()
+    puts( "done" )
+    return 0
