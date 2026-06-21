@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/producer/producer.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/producer/producer.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -60,7 +60,7 @@ public class KafkaProducer:
     protect I64 compressionType
     protect Boolean enableIdempotence
 
-    public function KafkaProducer( self, String clientId, String bootstrapHost, I64 bootstrapPort ) -> Void:
+    public function KafkaProducer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Void:
 
         """
         Construct a producer with default configuration and connect
@@ -69,8 +69,8 @@ public class KafkaProducer:
         Parameters:
             clientId (String):
                 Client identifier.
-            bootstrapHost (String):
-                Bootstrap broker hostname.
+            bootstrapIpAddress (I64):
+                Bootstrap broker IPv4 address as packed 32-bit integer.
             bootstrapPort (I64):
                 Bootstrap broker port.
         """
@@ -90,7 +90,7 @@ public class KafkaProducer:
         self.transactionManager = None
 
         self.client = new KafkaClient( clientId )
-        self.client.bootstrap( bootstrapHost, bootstrapPort )
+        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
 
         self.accumulator = new RecordAccumulator( self.batchSize, self.lingerMs, self.compressionType )
         self.partitioner = new DefaultPartitioner()
