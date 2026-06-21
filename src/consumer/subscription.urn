@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/subscription.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/subscription.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -170,6 +170,23 @@ public class SubscriptionState:
         self.memberId = ""
         self.needsPartitionAssignment = False
         self.needsOffsetFetch = False
+
+    public function setDefaultResetStrategy( self, I64 strategy ) -> Void:
+
+        """
+        Update the default offset reset strategy applied to newly
+        assigned partitions.
+
+        Parameters:
+            strategy (I64):
+                OFFSET_RESET_EARLIEST or OFFSET_RESET_LATEST.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        self.defaultResetStrategy = strategy
 
     public function subscribe( self, String topicName ) -> Boolean:
 
