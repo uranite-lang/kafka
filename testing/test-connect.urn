@@ -1,0 +1,91 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.io.syscall import writeByteAt, readByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.socket import tcpConnect, socketSend, socketRecv, socketClose
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.encoding.binary import writeI16Be, writeI32Be
+
+from structs import parseIpv4String
+
+function main() -> I64:
+
+    puts( "=== Kafka connect test ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    puts( "parsed IP:", brokerIpAddress )
+
+    I64 socketFd = tcpConnect( brokerIpAddress, 9092 )
+    puts( "socket fd:", socketFd )
+
+    if socketFd < 0:
+        puts( "connect failed" )
+        return 1
+
+    puts( "connected, sending ApiVersions request..." )
+
+    I64 requestAddress = alloc( 256 )
+
+    I64 offset = 4
+
+    writeI16Be( requestAddress, offset, 18 )
+    offset = offset + 2
+    writeI16Be( requestAddress, offset, 0 )
+    offset = offset + 2
+    writeI32Be( requestAddress, offset, 1 )
+    offset = offset + 4
+    writeI16Be( requestAddress, offset, 4 )
+    offset = offset + 2
+    writeByteAt( requestAddress, offset, 116 )
+    offset = offset + 1
+    writeByteAt( requestAddress, offset, 101 )
+    offset = offset + 1
+    writeByteAt( requestAddress, offset, 115 )
+    offset = offset + 1
+    writeByteAt( requestAddress, offset, 116 )
+    offset = offset + 1
+
+    I64 requestSize = offset - 4
+    writeByteAt( requestAddress, 0, ( requestSize >> 24 ) & 255 )
+    writeByteAt( requestAddress, 1, ( requestSize >> 16 ) & 255 )
+    writeByteAt( requestAddress, 2, ( requestSize >> 8 ) & 255 )
+    writeByteAt( requestAddress, 3, requestSize & 255 )
+
+    puts( "request size:", requestSize, "total frame:", offset )
+
+    I64 bytesSent = socketSend( socketFd, requestAddress, offset, 0 )
+    puts( "bytes sent:", bytesSent )
+
+    if bytesSent <= 0:
+        puts( "send failed" )
+        dealloc( requestAddress )
+        socketClose( socketFd )
+        return 1
+
+    puts( "waiting for response..." )
+
+    I64 headerAddress = alloc( 4 )
+    I64 headerRead = socketRecv( socketFd, headerAddress, 4, 0 )
+    puts( "header bytes received:", headerRead )
+
+    if headerRead < 4:
+        puts( "header recv failed" )
+        dealloc( requestAddress )
+        dealloc( headerAddress )
+        socketClose( socketFd )
+        return 1
+
+    I64 responseByte0 = readByteAt( headerAddress, 0 )
+    I64 responseByte1 = readByteAt( headerAddress, 1 )
+    I64 responseByte2 = readByteAt( headerAddress, 2 )
+    I64 responseByte3 = readByteAt( headerAddress, 3 )
+    I64 responseLength = ( responseByte0 << 24 ) | ( responseByte1 << 16 ) | ( responseByte2 << 8 ) | responseByte3
+    puts( "response length:", responseLength )
+    puts( "raw bytes:", responseByte0, responseByte1, responseByte2, responseByte3 )
+
+    dealloc( requestAddress )
+    dealloc( headerAddress )
+    socketClose( socketFd )
+    puts( "done" )
+    return 0
