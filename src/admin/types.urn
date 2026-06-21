@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/admin/types.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/admin/types.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -23,6 +23,7 @@ package kafka.admin.types
 
 from uranite.memory.allocator import alloc, dealloc
 from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import stringToPtr
 
 const I64 MAX_TOPIC_CONFIGS = 32
 const I64 MAX_TOPIC_ASSIGNMENTS = 256
@@ -37,8 +38,7 @@ public class NewTopic:
     public I64 numPartitions
     public I64 replicationFactor
     public I64 configCount
-    public I64 configKeysAddress
-    public I64 configValuesAddress
+    public I64 configsAddress
 
     public function NewTopic( self, String topicName, I64 numPartitions, I64 replicationFactor ) -> Void:
 
@@ -56,13 +56,13 @@ public class NewTopic:
         self.numPartitions = numPartitions
         self.replicationFactor = replicationFactor
         self.configCount = 0
-        self.configKeysAddress = alloc( MAX_TOPIC_CONFIGS * 8 )
-        self.configValuesAddress = alloc( MAX_TOPIC_CONFIGS * 8 )
+        self.configsAddress = alloc( MAX_TOPIC_CONFIGS * 8 )
 
     public function addConfig( self, String configKey, String configValue ) -> Void:
 
         """
-        Add a topic-level configuration override.
+        Add a topic-level configuration override. Each config entry is a
+        16-byte allocation holding key and value string pointers.
 
         Parameters:
             configKey (String):
@@ -78,14 +78,16 @@ public class NewTopic:
         if self.configCount >= MAX_TOPIC_CONFIGS:
             return
 
-        I64 keySlot = self.configKeysAddress + self.configCount * 8
-        I64 keyPtr = addressof configKey
-        asm volatile "movq $1, ($0)" : output() : input( "r" keySlot, "r" keyPtr ) : clobber( "memory" )
+        I64 entryAddress = alloc( 16 )
+        I64 keyPtr = stringToPtr( configKey )
+        I64 valuePtr = stringToPtr( configValue )
+        I64 nameSlot = entryAddress
+        I64 valueSlot = entryAddress + 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" nameSlot, "r" keyPtr ) : clobber( "memory" )
+        asm volatile "movq $1, ($0)" : output() : input( "r" valueSlot, "r" valuePtr ) : clobber( "memory" )
 
-        I64 valSlot = self.configValuesAddress + self.configCount * 8
-        I64 valPtr = addressof configValue
-        asm volatile "movq $1, ($0)" : output() : input( "r" valSlot, "r" valPtr ) : clobber( "memory" )
-
+        I64 slotAddress = self.configsAddress + self.configCount * 8
+        asm volatile "movq $1, ($0)" : output() : input( "r" slotAddress, "r" entryAddress ) : clobber( "memory" )
         self.configCount = self.configCount + 1
 
     public function destroy( self ) -> Void:
@@ -98,12 +100,16 @@ public class NewTopic:
             Space: O(1)
         """
 
-        if self.configKeysAddress != 0:
-            dealloc( self.configKeysAddress )
-            self.configKeysAddress = 0
-        if self.configValuesAddress != 0:
-            dealloc( self.configValuesAddress )
-            self.configValuesAddress = 0
+        if self.configsAddress != 0:
+            I64 cleanupIndex = 0
+            while cleanupIndex < self.configCount:
+                I64 slotAddress = self.configsAddress + cleanupIndex * 8
+                I64 entryAddress = 0
+                asm volatile "movq ($1), $0" : output( "=r" entryAddress ) : input( "r" slotAddress ) : clobber()
+                dealloc( entryAddress )
+                cleanupIndex = cleanupIndex + 1
+            dealloc( self.configsAddress )
+            self.configsAddress = 0
 
 public class TopicDescription:
 
