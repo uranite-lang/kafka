@@ -1,0 +1,96 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.socket import socketSend, socketRecv
+from structs import parseIpv4String
+from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from admin.types import NewTopic
+from protocol.api import API_CREATE_TOPICS
+from protocol.header import writeRequestHeader
+from protocol.create-topics import CreateTopicsRequest
+from protocol.types import writeString, writeArrayLength
+
+function main() -> I64:
+    puts( "=== frame dump ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
+    Boolean connected = connection.connect()
+    if not connected:
+        puts( "FAIL: connect" )
+        return 1
+    Boolean versionOk = connection.negotiateApiVersions()
+    if not versionOk:
+        puts( "FAIL: version" )
+        return 1
+    connection.connectionState = STATE_READY
+
+    # Build the exact frame manually to dump it
+    BinaryBuffer bodyBuffer = new BinaryBuffer( 256 )
+
+    # CreateTopics v0 body: array(1 topic), name, numPart(I32), replFactor(I16), assignments(-1), configs(0), timeout(I32)
+    bodyBuffer.putI32( 1 )
+    writeString( bodyBuffer, "testing" )
+    bodyBuffer.putI32( 3 )
+    bodyBuffer.putI16( 1 )
+    bodyBuffer.putI32( -1 )
+    bodyBuffer.putI32( 0 )
+    bodyBuffer.putI32( 30000 )
+
+    I64 bodySize = bodyBuffer.position()
+    puts( "body size:", bodySize )
+
+    # Build frame: [size(4)][header(v1)][body]
+    BinaryBuffer frameBuffer = new BinaryBuffer( bodySize + 64 )
+    frameBuffer.putI32( 0 )
+    writeRequestHeader( frameBuffer, 19, 0, 42, "test", 1 )
+
+    I64 headerEnd = frameBuffer.position()
+    puts( "header size (excluding 4-byte frame):", headerEnd - 4 )
+
+    copyBytes( bodyBuffer.address(), 0, frameBuffer.address(), frameBuffer.position(), bodySize )
+    frameBuffer.advanceWritePosition( bodySize )
+
+    I64 totalFrameSize = frameBuffer.position()
+    I64 contentSize = totalFrameSize - 4
+    I64 frameAddr = frameBuffer.address()
+    writeByteAt( frameAddr, 0, ( contentSize >> 24 ) & 255 )
+    writeByteAt( frameAddr, 1, ( contentSize >> 16 ) & 255 )
+    writeByteAt( frameAddr, 2, ( contentSize >> 8 ) & 255 )
+    writeByteAt( frameAddr, 3, contentSize & 255 )
+
+    puts( "total frame bytes:", totalFrameSize )
+    puts( "content size:", contentSize )
+
+    # Dump all bytes
+    I64 dumpIndex = 0
+    while dumpIndex < totalFrameSize:
+        I64 byteValue = readByteAt( frameAddr, dumpIndex )
+        puts( "  byte", dumpIndex, ":", byteValue )
+        dumpIndex = dumpIndex + 1
+
+    # Send and check recv
+    puts( "sending..." )
+    I64 sent = socketSend( connection.socketFd, frameAddr, totalFrameSize, 0 )
+    puts( "sent:", sent )
+
+    puts( "receiving..." )
+    I64 recvBuf = alloc( 4 )
+    I64 received = socketRecv( connection.socketFd, recvBuf, 4, 0 )
+    puts( "recv:", received )
+
+    if received > 0:
+        I64 rb0 = readByteAt( recvBuf, 0 )
+        I64 rb1 = readByteAt( recvBuf, 1 )
+        I64 rb2 = readByteAt( recvBuf, 2 )
+        I64 rb3 = readByteAt( recvBuf, 3 )
+        puts( "resp bytes:", rb0, rb1, rb2, rb3 )
+
+    dealloc( recvBuf )
+    connection.destroy()
+    puts( "done" )
+    return 0
