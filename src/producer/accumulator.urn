@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/producer/accumulator.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/producer/accumulator.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -44,6 +44,7 @@ public class PartitionBatch:
     public KafkaFuture future
     public I64 createdTimeMs
     public Boolean ready
+    public Boolean sent
 
     public function PartitionBatch( self, RecordBatchBuilder builder, I64 createdTimeMs ) -> Void:
 
@@ -59,6 +60,7 @@ public class PartitionBatch:
         self.future = new KafkaFuture()
         self.createdTimeMs = createdTimeMs
         self.ready = False
+        self.sent = False
 
 public class PartitionQueue:
 
@@ -198,13 +200,14 @@ public class PartitionQueue:
             asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
             ?PartitionBatch batch = None
             asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
-            if not batch.ready:
-                I64 elapsed = currentTimeMs - batch.createdTimeMs
-                if elapsed >= lingerMs:
-                    batch.ready = True
+            if not batch.sent:
+                if not batch.ready:
+                    I64 elapsed = currentTimeMs - batch.createdTimeMs
+                    if elapsed >= lingerMs:
+                        batch.ready = True
+                        readyCount = readyCount + 1
+                else:
                     readyCount = readyCount + 1
-            else:
-                readyCount = readyCount + 1
             batchIndex = batchIndex + 1
         return readyCount
 
@@ -234,13 +237,45 @@ public class PartitionQueue:
             asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
             ?PartitionBatch batch = None
             asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
-            if batch.ready:
+            if batch.ready and not batch.sent:
                 if foundCount == readyIndex:
                     return batch
                 foundCount = foundCount + 1
             batchIndex = batchIndex + 1
         PartitionBatch dummy = self.getReadyBatch( 0 )
         return dummy
+
+    public function removeSentBatches( self ) -> Void:
+
+        """
+        Compact the batch array by removing all sent batches from the
+        front. Shifts remaining unsent batches to index zero and updates
+        the count. Sent batch builders are destroyed during compaction.
+
+        Complexity:
+            Time: O(b) where b is batchCount
+            Space: O(1)
+        """
+
+        self.queueLock.acquire()
+        I64 writeIndex = 0
+        I64 readIndex = 0
+        while readIndex < self.batchCount:
+            I64 batchSlot = self.batchesAddress + readIndex * 8
+            I64 batchPtr = 0
+            asm volatile "movq ($1), $0" : output( "=r" batchPtr ) : input( "r" batchSlot ) : clobber()
+            ?PartitionBatch batch = None
+            asm volatile "movq $1, $0" : output( "=r" batch ) : input( "r" batchPtr ) : clobber()
+            if not batch.sent:
+                if writeIndex != readIndex:
+                    I64 destSlot = self.batchesAddress + writeIndex * 8
+                    asm volatile "movq $1, ($0)" : output() : input( "r" destSlot, "r" batchPtr ) : clobber( "memory" )
+                writeIndex = writeIndex + 1
+            else:
+                batch.builder.destroy()
+            readIndex = readIndex + 1
+        self.batchCount = writeIndex
+        self.queueLock.release()
 
     public function destroy( self ) -> Void:
 
