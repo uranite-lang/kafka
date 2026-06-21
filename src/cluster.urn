@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/cluster.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/cluster.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -262,7 +262,8 @@ public class ClusterMetadata:
         I64 partSlot = partitionsAddress + partitionIndex * 8
         I64 partPtr = 0
         asm volatile "movq ($1), $0" : output( "=r" partPtr ) : input( "r" partSlot ) : clobber()
-        PartitionMetadata partition = addrToPartitionMetadata( partPtr )
+        ?PartitionMetadata partition = None
+        asm volatile "movq $1, $0" : output( "=r" partition ) : input( "r" partPtr ) : clobber()
         I64 leaderId = partition.leaderId
 
         self.metadataLock.release()
@@ -303,7 +304,8 @@ public class ClusterMetadata:
         I64 slot = self.brokersAddress + brokerIndex * 8
         I64 brokerPtr = 0
         asm volatile "movq ($1), $0" : output( "=r" brokerPtr ) : input( "r" slot ) : clobber()
-        BrokerMetadata broker = addrToBrokerMetadata( brokerPtr )
+        ?BrokerMetadata broker = None
+        asm volatile "movq $1, $0" : output( "=r" broker ) : input( "r" brokerPtr ) : clobber()
         return broker
 
     public function findBrokerById( self, I64 nodeId ) -> I64:
@@ -329,7 +331,8 @@ public class ClusterMetadata:
             I64 slot = self.brokersAddress + searchIndex * 8
             I64 brokerPtr = 0
             asm volatile "movq ($1), $0" : output( "=r" brokerPtr ) : input( "r" slot ) : clobber()
-            BrokerMetadata broker = addrToBrokerMetadata( brokerPtr )
+            ?BrokerMetadata broker = None
+            asm volatile "movq $1, $0" : output( "=r" broker ) : input( "r" brokerPtr ) : clobber()
             if broker.nodeId == nodeId:
                 return searchIndex
             searchIndex = searchIndex + 1
