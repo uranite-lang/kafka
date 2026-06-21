@@ -1,0 +1,33 @@
+package testing
+
+from uranite.io.console import puts
+from structs import parseIpv4String
+from consumer.consumer import KafkaConsumer
+from consumer.fetcher import FetchedRecords
+from consumer.subscription import OFFSET_RESET_EARLIEST
+
+function main() -> I64:
+    puts( "=== consumer debug ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+
+    KafkaConsumer consumer = new KafkaConsumer( "debug-consumer", brokerIpAddress, 9092, "debug-group" )
+    consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
+    consumer.setFetchMinBytes( 1 )
+    consumer.setFetchMaxWaitMs( 500 )
+    puts( "1. consumer created" )
+
+    Boolean subscribed = consumer.subscribe( "testing" )
+    puts( "2. subscribed:", subscribed )
+
+    if not subscribed:
+        puts( "FAIL: subscribe" )
+        return 1
+
+    puts( "3. polling..." )
+    FetchedRecords records = consumer.poll( 5000 )
+    puts( "4. records:", records.count() )
+
+    consumer.close()
+    puts( "done" )
+    return 0
