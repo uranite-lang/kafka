@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/coordinator.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/coordinator.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -41,12 +41,12 @@ from protocol.api import {
 }
 from protocol.header import readResponseHeader
 from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
-from protocol.join-group import JoinGroupRequest, JoinGroupResponse
+from protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
 from protocol.sync-group import SyncGroupRequest, SyncGroupAssignment, SyncGroupResponse
 from protocol.heartbeat import HeartbeatRequest, HeartbeatResponse
 from protocol.leave-group import LeaveGroupRequest, LeaveGroupResponse
-from protocol.offset-commit import OffsetCommitRequest, OffsetCommitPartition, OffsetCommitResponse
-from protocol.offset-fetch import OffsetFetchRequest, OffsetFetchResponse
+from protocol.offset-commit import OffsetCommitRequest, OffsetCommitTopic, OffsetCommitPartition, OffsetCommitResponse
+from protocol.offset-fetch import OffsetFetchRequest, OffsetFetchTopic, OffsetFetchTopicResponse, OffsetFetchPartitionResponse, OffsetFetchResponse
 
 const I64 COORDINATOR_NONE = -1
 const I64 COORDINATOR_FINDING = 0
@@ -209,7 +209,7 @@ public class ConsumerCoordinator:
             return False
 
         BinaryBuffer requestBody = new BinaryBuffer( 256 )
-        FindCoordinatorRequest findRequest = new FindCoordinatorRequest( 0, self.groupId, 0 )
+        FindCoordinatorRequest findRequest = new FindCoordinatorRequest( self.groupId, 0, 0 )
         findRequest.encode( requestBody )
 
         I64 correlationId = connection.sendRequest( API_FIND_COORDINATOR, 0, requestBody )
@@ -223,7 +223,7 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        FindCoordinatorResponse findResponse = new FindCoordinatorResponse( 0 )
+        FindCoordinatorResponse findResponse = new FindCoordinatorResponse()
         findResponse.decode( responseBuffer, 0 )
         responseBuffer.destroy()
 
@@ -316,7 +316,9 @@ public class ConsumerCoordinator:
             metadataOffset = metadataOffset + topicNameLength
             topicIndex = topicIndex + 1
 
-        JoinGroupRequest joinRequest = new JoinGroupRequest( 1, self.groupId, self.sessionTimeoutMs, self.rebalanceTimeoutMs, self.memberId, "consumer", "range", metadataAddress, metadataOffset )
+        JoinGroupRequest joinRequest = new JoinGroupRequest( 1, self.groupId, self.sessionTimeoutMs, self.rebalanceTimeoutMs, self.memberId, "consumer" )
+        JoinGroupProtocol rangeProtocol = new JoinGroupProtocol( "range", metadataAddress, metadataOffset )
+        joinRequest.addProtocol( rangeProtocol )
         joinRequest.encode( requestBody )
         dealloc( metadataAddress )
 
@@ -331,8 +333,8 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        JoinGroupResponse joinResponse = new JoinGroupResponse( 1 )
-        joinResponse.decode( responseBuffer, 0 )
+        JoinGroupResponse joinResponse = new JoinGroupResponse()
+        joinResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if joinResponse.errorCode != 0:
@@ -389,8 +391,8 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        SyncGroupResponse syncResponse = new SyncGroupResponse( 1 )
-        syncResponse.decode( responseBuffer, 0 )
+        SyncGroupResponse syncResponse = new SyncGroupResponse()
+        syncResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if syncResponse.errorCode != 0:
@@ -467,7 +469,6 @@ public class ConsumerCoordinator:
 
         SyncGroupAssignment selfAssignment = new SyncGroupAssignment( self.memberId, assignmentAddress, assignmentOffset )
         syncRequest.addAssignment( selfAssignment )
-        dealloc( assignmentAddress )
 
     protect function applyAssignment( self, I64 assignmentAddress, I64 assignmentLength ) -> Void:
 
@@ -567,8 +568,8 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        HeartbeatResponse heartbeatResponse = new HeartbeatResponse( 1 )
-        heartbeatResponse.decode( responseBuffer, 0 )
+        HeartbeatResponse heartbeatResponse = new HeartbeatResponse()
+        heartbeatResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if heartbeatResponse.errorCode == 27:
@@ -620,21 +621,41 @@ public class ConsumerCoordinator:
         if self.coordinatorState != COORDINATOR_READY:
             return False
 
+        I64 partitionCount = self.subscription.getAssignedPartitionCount()
+        I64 validPositionCount = 0
+        I64 scanIndex = 0
+        while scanIndex < partitionCount:
+            TopicPartitionState scanState = self.subscription.getAssignedPartition( scanIndex )
+            if scanState.hasValidPosition():
+                validPositionCount = validPositionCount + 1
+            scanIndex = scanIndex + 1
+
+        if validPositionCount == 0:
+            return True
+
         ?BrokerConnection connection = self.client.connectionForBroker( self.coordinatorBrokerId )
         if connection is None:
             return False
 
         BinaryBuffer requestBody = new BinaryBuffer( 1024 )
-        OffsetCommitRequest commitRequest = new OffsetCommitRequest( 2, self.groupId, self.generationId, self.memberId, -1 )
+        OffsetCommitRequest commitRequest = new OffsetCommitRequest( 2, self.groupId, self.generationId, self.memberId )
 
-        I64 partitionCount = self.subscription.getAssignedPartitionCount()
-        I64 partitionIndex = 0
-        while partitionIndex < partitionCount:
-            TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
-            if partState.hasValidPosition():
-                OffsetCommitPartition commitPartition = new OffsetCommitPartition( partState.partitionIndex, partState.position, "" )
-                commitRequest.addPartition( partState.topicName, commitPartition )
-            partitionIndex = partitionIndex + 1
+        I64 subscribedTopicCount = self.subscription.getSubscribedTopicCount()
+        I64 topicIndex = 0
+        while topicIndex < subscribedTopicCount:
+            String subscribedTopicName = self.subscription.getSubscribedTopic( topicIndex )
+            OffsetCommitTopic commitTopic = new OffsetCommitTopic( subscribedTopicName )
+            I64 partitionIndex = 0
+            while partitionIndex < partitionCount:
+                TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
+                if partState.hasValidPosition():
+                    if equals( subscribedTopicName, partState.topicName ):
+                        OffsetCommitPartition commitPartition = new OffsetCommitPartition( partState.partitionIndex, partState.position, "" )
+                        commitTopic.addPartition( commitPartition )
+                partitionIndex = partitionIndex + 1
+            if commitTopic.partitionCount > 0:
+                commitRequest.addTopic( commitTopic )
+            topicIndex = topicIndex + 1
 
         commitRequest.encode( requestBody )
 
@@ -649,8 +670,8 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        OffsetCommitResponse commitResponse = new OffsetCommitResponse( 2 )
-        commitResponse.decode( responseBuffer, 0 )
+        OffsetCommitResponse commitResponse = new OffsetCommitResponse()
+        commitResponse.decode( responseBuffer, 2 )
         responseBuffer.destroy()
 
         return True
@@ -703,11 +724,21 @@ public class ConsumerCoordinator:
         OffsetFetchRequest fetchRequest = new OffsetFetchRequest( 1, self.groupId )
 
         I64 partitionCount = self.subscription.getAssignedPartitionCount()
-        I64 partitionIndex = 0
-        while partitionIndex < partitionCount:
-            TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
-            fetchRequest.addPartition( partState.topicName, partState.partitionIndex )
-            partitionIndex = partitionIndex + 1
+        I64 subscribedTopicCount = self.subscription.getSubscribedTopicCount()
+        I64 topicIndex = 0
+        while topicIndex < subscribedTopicCount:
+            String subscribedTopicName = self.subscription.getSubscribedTopic( topicIndex )
+            OffsetFetchTopic offsetFetchTopic = new OffsetFetchTopic( subscribedTopicName )
+
+            I64 partitionIndex = 0
+            while partitionIndex < partitionCount:
+                TopicPartitionState partState = self.subscription.getAssignedPartition( partitionIndex )
+                if equals( subscribedTopicName, partState.topicName ):
+                    offsetFetchTopic.addPartition( partState.partitionIndex )
+                partitionIndex = partitionIndex + 1
+
+            fetchRequest.addTopic( offsetFetchTopic )
+            topicIndex = topicIndex + 1
 
         fetchRequest.encode( requestBody )
 
@@ -722,8 +753,8 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        OffsetFetchResponse fetchResponse = new OffsetFetchResponse( 1 )
-        fetchResponse.decode( responseBuffer, 0 )
+        OffsetFetchResponse fetchResponse = new OffsetFetchResponse()
+        fetchResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if fetchResponse.topicCount > 0:
@@ -785,7 +816,7 @@ public class ConsumerCoordinator:
             return False
 
         readResponseHeader( responseBuffer, 0 )
-        LeaveGroupResponse leaveResponse = new LeaveGroupResponse( 0 )
+        LeaveGroupResponse leaveResponse = new LeaveGroupResponse()
         leaveResponse.decode( responseBuffer, 0 )
         responseBuffer.destroy()
 
