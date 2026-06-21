@@ -1,0 +1,30 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.datetime.datetime import currentTimeNanos
+
+from structs import parseIpv4String
+from client import KafkaClient
+from connection import BrokerConnection, SECURITY_PLAINTEXT
+
+function main() -> I64:
+    puts( "=== datetime + direct client ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    puts( "1. IP parsed" )
+
+    I64 startNanos = currentTimeNanos()
+    puts( "2. time:", startNanos )
+
+    puts( "3. creating client..." )
+    KafkaClient client = new KafkaClient( "test" )
+    puts( "4. client created" )
+
+    puts( "5. bootstrapping..." )
+    Boolean bootstrapped = client.bootstrap( brokerIpAddress, 9092 )
+    puts( "6. bootstrap:", bootstrapped )
+
+    puts( "7. closing..." )
+    client.close()
+    puts( "8. done" )
+    return 0
