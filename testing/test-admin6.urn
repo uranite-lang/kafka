@@ -1,0 +1,21 @@
+package testing
+
+from uranite.io.console import puts
+
+from structs import parseIpv4String
+from client import KafkaClient
+from connection import BrokerConnection, SECURITY_PLAINTEXT
+from admin.admin import KafkaAdminClient
+from admin.types import NewTopic
+
+function main() -> I64:
+
+    puts( "=== Admin test - with connection import ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    puts( "1. creating admin..." )
+    KafkaAdminClient admin = new KafkaAdminClient( "test-admin", brokerIpAddress, 9092 )
+    puts( "2. created" )
+    admin.close()
+    puts( "3. done" )
+    return 0
