@@ -1,0 +1,37 @@
+package testing
+
+from uranite.io.console import puts
+from uranite.io.syscall import stringToPtr, stringLen
+from uranite.memory.allocator import alloc, dealloc
+from uranite.datetime.datetime import currentTimeNanos
+
+from structs import parseIpv4String
+from client import KafkaClient
+from connection import BrokerConnection, SECURITY_PLAINTEXT
+from admin.admin import KafkaAdminClient
+from admin.types import NewTopic
+
+function main() -> I64:
+
+    puts( "=== Admin test ===" )
+
+    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    puts( "1. IP parsed:", brokerIpAddress )
+
+    puts( "2. creating admin client..." )
+    KafkaAdminClient admin = new KafkaAdminClient( "test-admin", brokerIpAddress, 9092 )
+    puts( "3. admin client created" )
+
+    puts( "4. creating topic spec..." )
+    NewTopic topicSpec = new NewTopic( "testing", 3, 1 )
+    puts( "5. topic spec created" )
+
+    puts( "6. calling createTopic..." )
+    I64 createResult = admin.createTopic( topicSpec )
+    puts( "7. createTopic result:", createResult )
+
+    puts( "8. closing admin..." )
+    admin.close()
+    puts( "9. done" )
+
+    return 0
