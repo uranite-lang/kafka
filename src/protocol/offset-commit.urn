@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/offset-commit.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/offset-commit.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -123,6 +123,7 @@ public class OffsetCommitRequest:
     public I64 generationId
     public String memberId
     public ?String groupInstanceId
+    public I64 retentionTimeMs
     public I64 topicCount
     public I64 topicsAddress
 
@@ -145,6 +146,7 @@ public class OffsetCommitRequest:
         self.generationId = generationId
         self.memberId = memberId
         self.groupInstanceId = None
+        self.retentionTimeMs = -1
         self.topicCount = 0
         self.topicsAddress = alloc( 64 )
 
@@ -194,6 +196,9 @@ public class OffsetCommitRequest:
                 writeCompactString( buffer, self.memberId )
             else:
                 writeString( buffer, self.memberId )
+
+        if self.apiVersion >= 2 and self.apiVersion <= 4:
+            buffer.putI64( self.retentionTimeMs )
 
         if self.apiVersion >= 7:
             if flexible:
