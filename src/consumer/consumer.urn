@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/consumer.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/consumer.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -52,7 +52,7 @@ public class KafkaConsumer:
     protect I64 maxPollRecords
     protect I64 defaultResetStrategy
 
-    public function KafkaConsumer( self, String clientId, String bootstrapHost, I64 bootstrapPort, String groupId ) -> Void:
+    public function KafkaConsumer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort, String groupId ) -> Void:
 
         """
         Construct a consumer and connect to bootstrap broker. If
@@ -61,8 +61,8 @@ public class KafkaConsumer:
         Parameters:
             clientId (String):
                 Client identifier.
-            bootstrapHost (String):
-                Bootstrap broker hostname.
+            bootstrapIpAddress (I64):
+                Bootstrap broker IPv4 address as packed 32-bit integer.
             bootstrapPort (I64):
                 Bootstrap broker port.
             groupId (String):
@@ -77,7 +77,7 @@ public class KafkaConsumer:
         self.consumerLock = new Spinlock()
 
         self.client = new KafkaClient( clientId )
-        self.client.bootstrap( bootstrapHost, bootstrapPort )
+        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
 
         self.subscription = new SubscriptionState( self.defaultResetStrategy )
 
@@ -119,6 +119,7 @@ public class KafkaConsumer:
         """
 
         self.defaultResetStrategy = strategy
+        self.subscription.setDefaultResetStrategy( strategy )
 
     public function setFetchMinBytes( self, I64 fetchMinBytes ) -> Void:
 
