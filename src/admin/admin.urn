@@ -21,20 +21,33 @@
 
 package kafka.admin.admin
 
+from kafka.admin.types import ClusterDescription, ConfigEntry, NewTopic, TopicDescription
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.protocol.alter-configs import AlterConfigResource, AlterConfigsRequest, AlterConfigsResponse
+from kafka.protocol.api import {
+    API_ALTER_CONFIGS,
+    API_CREATE_TOPICS,
+    API_DELETE_TOPICS,
+    API_DESCRIBE_CONFIGS,
+    API_METADATA
+}
+from kafka.protocol.create-topics import CreateTopicsRequest, CreateTopicsResponse
+from kafka.protocol.delete-topics import DeleteTopicsRequest, DeleteTopicsResponse
+from kafka.protocol.describe-configs import {
+    ConfigResource,
+    DescribeConfigsRequest,
+    DescribeConfigsResponse,
+    RESOURCE_TYPE_BROKER,
+    RESOURCE_TYPE_TOPIC
+}
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.metadata import MetadataRequest, MetadataResponse
 from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from admin.types import NewTopic, TopicDescription, ConfigEntry, ClusterDescription
-from protocol.api import API_CREATE_TOPICS, API_DELETE_TOPICS, API_METADATA, API_DESCRIBE_CONFIGS, API_ALTER_CONFIGS
-from protocol.header import readResponseHeader
-from protocol.create-topics import CreateTopicsRequest, CreateTopicsResponse
-from protocol.delete-topics import DeleteTopicsRequest, DeleteTopicsResponse
-from protocol.metadata import MetadataRequest, MetadataResponse
-from protocol.describe-configs import ConfigResource, DescribeConfigsRequest, DescribeConfigsResponse, RESOURCE_TYPE_TOPIC, RESOURCE_TYPE_BROKER
-from protocol.alter-configs import AlterConfigResource, AlterConfigsRequest, AlterConfigsResponse
+from uranite.net.address import HostAddress, parseHostPort
 
 const I64 MAX_ADMIN_TOPICS = 128
 const I64 DEFAULT_ADMIN_TIMEOUT_MS = 30000
@@ -50,10 +63,31 @@ public class KafkaAdminClient:
     protect I64 requestTimeoutMs
     protect Boolean closed
 
+    public function KafkaAdminClient( self, String clientId, String bootstrapServers[] ) -> Void:
+
+        """
+        Construct an admin client and connect to one of the bootstrap
+        brokers. Tries each "host:port" address in order until one
+        succeeds.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapServers (String[]):
+                One or more bootstrap broker addresses in "host:port" format
+                (e.g., "127.0.0.1:9092", "10.0.0.2:9092").
+        """
+
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrapMultiple( bootstrapServers )
+        self.requestTimeoutMs = DEFAULT_ADMIN_TIMEOUT_MS
+        self.closed = False
+
     public function KafkaAdminClient( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Void:
 
         """
-        Construct an admin client and connect to bootstrap broker.
+        Construct an admin client and connect to bootstrap broker
+        using a raw IP address.
 
         Parameters:
             clientId (String):
