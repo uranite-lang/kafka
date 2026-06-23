@@ -22,12 +22,14 @@
 
 package kafka.protocol.init_producer_id
 
-from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import {
-    writeString, writeNullableString,
+from kafka.protocol.types import {
+    skipTaggedFields,
     writeCompactNullableString,
-    writeTaggedFields, skipTaggedFields
+    writeNullableString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
 
 public class InitProducerIdRequest:
 
