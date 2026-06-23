@@ -20,6 +20,8 @@
 
 package kafka.metrics.quota
 
+
+
 public class Quota:
 
     """
@@ -106,6 +108,6 @@ public function lowerBound( I64 bound ) -> Quota:
 
 export {
     Quota,
-    upperBound,
-    lowerBound
+    lowerBound,
+    upperBound
 }
