@@ -22,16 +22,21 @@
 
 package kafka.protocol.fetch
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from protocol.types import {
-    writeString, readString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 ISOLATION_READ_UNCOMMITTED = 0
 """Read all records including those from uncommitted transactions."""
@@ -39,7 +44,7 @@ const I64 ISOLATION_READ_UNCOMMITTED = 0
 const I64 ISOLATION_READ_COMMITTED = 1
 """Read only records from committed transactions."""
 
-public class FetchPartitionData:
+public struct FetchPartitionData:
 
     """
     Per-partition fetch request parameters: offset to fetch from,
@@ -590,11 +595,12 @@ public class FetchResponse:
             self.topicsAddress = 0
 
 export {
-    ISOLATION_READ_UNCOMMITTED, ISOLATION_READ_COMMITTED,
     FetchPartitionData,
-    FetchTopicData,
-    FetchRequest,
     FetchPartitionResponse,
+    FetchRequest,
+    FetchResponse,
+    FetchTopicData,
     FetchTopicResponse,
-    FetchResponse
+    ISOLATION_READ_COMMITTED,
+    ISOLATION_READ_UNCOMMITTED
 }
