@@ -1,6 +1,7 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 14:30
+# @update 2026-06-22 23:30
 # @github https://github.com/uranite-lang/kafka
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
@@ -12,7 +13,7 @@
 # consumes all records back, verifies message integrity, and reports
 # throughput metrics throughout.
 #
-# Target broker: 127.0.0.1:9092 (adjust BROKER_IP_STRING below).
+# Target broker: 127.0.0.1:9092 (adjust BROKER_ADDRESS below).
 # Target topic : "testing" (3 partitions, replication factor 1).
 #
 # Examples:
@@ -21,30 +22,35 @@
 
 package testing
 
-from uranite.io.console import puts
-from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
-from uranite.memory.allocator import alloc, dealloc
-from uranite.datetime.datetime import currentTimeNanos
+from kafka.admin.admin import KafkaAdminClient
+from kafka.admin.types import NewTopic, TopicDescription
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
+from kafka.future import KafkaFuture
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
+from kafka.metrics.metrics import Metrics
+from kafka.metrics.sensor import Sensor
+from kafka.metrics.stats import {
+    Avg,
+    Count,
+    Max,
+    Min,
+    Total
+}
+from kafka.producer.producer import KafkaProducer
 from uranite.convert.convert import intToString
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.time.timer import sleep
 
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection, SECURITY_PLAINTEXT
-from admin.admin import KafkaAdminClient
-from admin.types import NewTopic, TopicDescription
-from producer.producer import KafkaProducer
-from consumer.consumer import KafkaConsumer
-from consumer.fetcher import FetchedRecords, ConsumerRecord
-from consumer.subscription import OFFSET_RESET_EARLIEST
-from future import KafkaFuture
-from metrics.metrics import Metrics
-from metrics.metric-config import MetricConfig
-from metrics.metric-name import MetricName
-from metrics.sensor import Sensor
-from metrics.stats import Avg, Count, Max, Min, Total
 
-const String BROKER_IP_STRING = "127.0.0.1"
-const I64 BROKER_PORT = 9092
+const String BROKER_ADDRESS = "hxari:9092"
 const String TOPIC_NAME = "testing"
 const I64 PARTITION_COUNT = 3
 const I64 REPLICATION_FACTOR = 1
@@ -55,20 +61,19 @@ const I64 CONSUME_POLL_TIMEOUT_MS = 1000
 const I64 CONSUME_MAX_EMPTY_POLLS = 10
 const I64 MAX_MESSAGE_VALUE_LENGTH = 128
 
-function buildMessageKey( I64 sequenceNumber ) -> I64:
+function buildMessageKey( I64 sequenceNumber ) -> String:
 
     """
-    Build a message key from a sequence number. Returns the address
-    of a null-terminated key string like "key-00042". Caller must
-    deallocate the returned buffer.
+    Build a message key string from a sequence number in the
+    format "key-42".
 
     Parameters:
         sequenceNumber (I64):
             Sequence number for this message.
 
     Returns:
-        I64:
-            Address of the key byte buffer.
+        String:
+            Key string like "key-42".
 
     Complexity:
         Time: O(d) where d is digit count
@@ -97,15 +102,17 @@ function buildMessageKey( I64 sequenceNumber ) -> I64:
         copyIndex = copyIndex + 1
 
     writeByteAt( keyBuffer, totalLength, 0 )
-    return keyBuffer
 
-function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
+    String keyResult = ""
+    asm volatile "movq $1, $0" : output( "=r" keyResult ) : input( "r" keyBuffer ) : clobber()
+    return keyResult
+
+function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> String:
 
     """
-    Build a message value payload. Returns address of buffer
-    containing "partition=P seq=N timestamp=T" followed by padding
-    to reach a fixed size for consistent throughput measurement.
-    Caller must deallocate.
+    Build a message value payload string containing "p=P s=N t=T"
+    followed by padding to reach a fixed size for consistent
+    throughput measurement.
 
     Parameters:
         sequenceNumber (I64):
@@ -114,8 +121,8 @@ function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
             Target partition for labeling.
 
     Returns:
-        I64:
-            Address of the value byte buffer.
+        String:
+            Value payload string.
 
     Complexity:
         Time: O(MAX_MESSAGE_VALUE_LENGTH)
@@ -136,7 +143,6 @@ function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
     I64 tsLabelAddress = stringToPtr( timestampLabel )
     I64 tsLabelLength = stringLen( timestampLabel )
 
-    # "p="
     I64 writeOffset = 0
     writeByteAt( valueBuffer, writeOffset, 112 )
     writeOffset = writeOffset + 1
@@ -152,7 +158,6 @@ function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
         writeOffset = writeOffset + 1
         partCopyIndex = partCopyIndex + 1
 
-    # " s="
     writeByteAt( valueBuffer, writeOffset, 32 )
     writeOffset = writeOffset + 1
     writeByteAt( valueBuffer, writeOffset, 115 )
@@ -169,7 +174,6 @@ function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
         writeOffset = writeOffset + 1
         seqCopyIndex = seqCopyIndex + 1
 
-    # " t="
     writeByteAt( valueBuffer, writeOffset, 32 )
     writeOffset = writeOffset + 1
     writeByteAt( valueBuffer, writeOffset, 116 )
@@ -191,7 +195,10 @@ function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> I64:
         writeOffset = writeOffset + 1
 
     writeByteAt( valueBuffer, MAX_MESSAGE_VALUE_LENGTH, 0 )
-    return valueBuffer
+
+    String valueResult = ""
+    asm volatile "movq $1, $0" : output( "=r" valueResult ) : input( "r" valueBuffer ) : clobber()
+    return valueResult
 
 function printDivider() -> Void:
 
@@ -245,7 +252,7 @@ function reportElapsed( String label, I64 startNanos, I64 endNanos ) -> Void:
     puts( label )
     puts( "  elapsed:", elapsedMs, "ms" )
 
-function phaseAdminSetup( I64 brokerIpAddress ) -> I64:
+function phaseAdminSetup( String brokerAddress ) -> I64:
 
     """
     Phase 1: Create the test topic via the admin client. If the topic
@@ -253,8 +260,8 @@ function phaseAdminSetup( I64 brokerIpAddress ) -> I64:
     success. Returns 0 on success, -1 on failure.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
 
     Returns:
         I64:
@@ -269,7 +276,7 @@ function phaseAdminSetup( I64 brokerIpAddress ) -> I64:
 
     I64 phaseStartNanos = currentTimeNanos()
 
-    KafkaAdminClient admin = new KafkaAdminClient( "stress-admin", brokerIpAddress, BROKER_PORT )
+    KafkaAdminClient admin = new KafkaAdminClient( "stress-admin", brokerAddress )
 
     NewTopic topicSpec = new NewTopic( TOPIC_NAME, PARTITION_COUNT, REPLICATION_FACTOR )
     topicSpec.addConfig( "retention.ms", "3600000" )
@@ -277,11 +284,22 @@ function phaseAdminSetup( I64 brokerIpAddress ) -> I64:
 
     I64 createResult = admin.createTopic( topicSpec )
 
-    if createResult == 0:
-        puts( "  topic created successfully" )
+    if createResult == 36:
+        puts( "  topic exists — deleting for clean slate" )
+        I64 deleteResult = admin.deleteTopic( TOPIC_NAME )
+        puts( "  delete result:", deleteResult )
+        I64 recreateAttempt = 0
+        while recreateAttempt < 10:
+            sleep( 500 )
+            createResult = admin.createTopic( topicSpec )
+            if createResult == 0:
+                puts( "  recreated after", recreateAttempt + 1, "attempts" )
+                recreateAttempt = 10
+            else:
+                recreateAttempt = recreateAttempt + 1
     else:
-        if createResult == 36:
-            puts( "  topic already exists — continuing" )
+        if createResult == 0:
+            puts( "  topic created successfully" )
         else:
             puts( "  topic creation error code:", createResult )
 
@@ -302,7 +320,7 @@ function phaseAdminSetup( I64 brokerIpAddress ) -> I64:
         return -1
     return 0
 
-function phaseProducerStress( I64 brokerIpAddress ) -> I64:
+function phaseProducerStress( String brokerAddress ) -> I64:
 
     """
     Phase 2: High-volume produce stress test. Sends PRODUCE_MESSAGE_COUNT
@@ -311,8 +329,8 @@ function phaseProducerStress( I64 brokerIpAddress ) -> I64:
     per-batch timing via the metrics framework.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
 
     Returns:
         I64:
@@ -343,7 +361,7 @@ function phaseProducerStress( I64 brokerIpAddress ) -> I64:
 
     I64 phaseStartNanos = currentTimeNanos()
 
-    KafkaProducer producer = new KafkaProducer( "stress-producer", brokerIpAddress, BROKER_PORT )
+    KafkaProducer producer = new KafkaProducer( "stress-producer", brokerAddress )
     producer.setAcks( -1 )
     producer.setBatchSize( 32768 )
     producer.setLingerMs( 5 )
@@ -355,22 +373,19 @@ function phaseProducerStress( I64 brokerIpAddress ) -> I64:
     while messageIndex < PRODUCE_MESSAGE_COUNT:
         I64 targetPartition = messageIndex - ( messageIndex / PARTITION_COUNT ) * PARTITION_COUNT
 
-        I64 keyAddress = buildMessageKey( messageIndex )
-        I64 keyLength = 4 + stringLen( intToString( messageIndex ) )
-
-        I64 valueAddress = buildMessageValue( messageIndex, targetPartition )
-        I64 valueLength = MAX_MESSAGE_VALUE_LENGTH
+        String messageKey = buildMessageKey( messageIndex )
+        String messageValue = buildMessageValue( messageIndex, targetPartition )
 
         I64 sendStartNanos = currentTimeNanos()
 
-        KafkaFuture sendFuture = producer.sendToPartition( TOPIC_NAME, targetPartition, keyAddress, keyLength, valueAddress, valueLength )
+        KafkaFuture sendFuture = producer.sendToPartition( TOPIC_NAME, targetPartition, messageKey, messageValue )
 
         I64 sendEndNanos = currentTimeNanos()
         I64 sendLatencyUs = ( sendEndNanos - sendStartNanos ) / 1000
         I64 currentTimeMs = sendEndNanos / 1000000
         sendSensor.record( sendLatencyUs, currentTimeMs, metricConfig )
 
-        totalBytesSent = totalBytesSent + keyLength + valueLength
+        totalBytesSent = totalBytesSent + stringLen( messageKey ) + stringLen( messageValue )
 
         messageIndex = messageIndex + 1
 
@@ -411,7 +426,7 @@ function phaseProducerStress( I64 brokerIpAddress ) -> I64:
 
     return PRODUCE_MESSAGE_COUNT
 
-function phaseConsumerVerify( I64 brokerIpAddress, I64 expectedMessageCount ) -> I64:
+function phaseConsumerVerify( String brokerAddress, I64 expectedMessageCount, String groupId ) -> I64:
 
     """
     Phase 3: Consume all messages from the topic and verify count.
@@ -419,10 +434,12 @@ function phaseConsumerVerify( I64 brokerIpAddress, I64 expectedMessageCount ) ->
     per-partition message distribution and validates no messages lost.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
         expectedMessageCount (I64):
             Number of messages expected.
+        groupId (String):
+            Consumer group ID (unique per run to avoid stale offsets).
 
     Returns:
         I64:
@@ -450,7 +467,7 @@ function phaseConsumerVerify( I64 brokerIpAddress, I64 expectedMessageCount ) ->
 
     I64 phaseStartNanos = currentTimeNanos()
 
-    KafkaConsumer consumer = new KafkaConsumer( "stress-consumer", brokerIpAddress, BROKER_PORT, "stress-test-group" )
+    KafkaConsumer consumer = new KafkaConsumer( "stress-consumer", groupId, brokerAddress )
     consumer.setMaxPollRecords( 1000 )
     consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
     consumer.setFetchMinBytes( 1 )
@@ -478,7 +495,7 @@ function phaseConsumerVerify( I64 brokerIpAddress, I64 expectedMessageCount ) ->
     I64 highestOffset = -1
     I64 lowestOffset = 9223372036854775807
 
-    while emptyPollCount < CONSUME_MAX_EMPTY_POLLS:
+    while emptyPollCount < CONSUME_MAX_EMPTY_POLLS and totalConsumed < expectedMessageCount:
         FetchedRecords records = consumer.poll( CONSUME_POLL_TIMEOUT_MS )
         I64 recordCount = records.count()
         pollCycleCount = pollCycleCount + 1
@@ -558,7 +575,7 @@ function phaseConsumerVerify( I64 brokerIpAddress, I64 expectedMessageCount ) ->
 
     return totalConsumed
 
-function phaseMultiPartitionStress( I64 brokerIpAddress ) -> I64:
+function phaseMultiPartitionStress( String brokerAddress ) -> I64:
 
     """
     Phase 4: Targeted multi-partition stress test. Sends messages to
@@ -566,8 +583,8 @@ function phaseMultiPartitionStress( I64 brokerIpAddress ) -> I64:
     from each partition individually to verify per-partition delivery.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
 
     Returns:
         I64:
@@ -588,7 +605,7 @@ function phaseMultiPartitionStress( I64 brokerIpAddress ) -> I64:
 
     I64 phaseStartNanos = currentTimeNanos()
 
-    KafkaProducer targetedProducer = new KafkaProducer( "stress-targeted-producer", brokerIpAddress, BROKER_PORT )
+    KafkaProducer targetedProducer = new KafkaProducer( "stress-targeted-producer", brokerAddress )
     targetedProducer.setAcks( 1 )
     targetedProducer.setBatchSize( 16384 )
 
@@ -598,13 +615,10 @@ function phaseMultiPartitionStress( I64 brokerIpAddress ) -> I64:
         while messageInPartition < messagesPerPartition:
             I64 globalSequence = partitionIndex * messagesPerPartition + messageInPartition
 
-            I64 keyAddress = buildMessageKey( globalSequence )
-            I64 keyLength = 4 + stringLen( intToString( globalSequence ) )
+            String messageKey = buildMessageKey( globalSequence )
+            String messageValue = buildMessageValue( globalSequence, partitionIndex )
 
-            I64 valueAddress = buildMessageValue( globalSequence, partitionIndex )
-            I64 valueLength = MAX_MESSAGE_VALUE_LENGTH
-
-            KafkaFuture sendFuture = targetedProducer.sendToPartition( TOPIC_NAME, partitionIndex, keyAddress, keyLength, valueAddress, valueLength )
+            KafkaFuture sendFuture = targetedProducer.sendToPartition( TOPIC_NAME, partitionIndex, messageKey, messageValue )
 
             messageInPartition = messageInPartition + 1
 
@@ -621,7 +635,7 @@ function phaseMultiPartitionStress( I64 brokerIpAddress ) -> I64:
 
     return totalTargetedMessages
 
-function phaseRapidFireBurst( I64 brokerIpAddress ) -> I64:
+function phaseRapidFireBurst( String brokerAddress ) -> I64:
 
     """
     Phase 5: Rapid-fire burst test. Sends messages as fast as possible
@@ -630,8 +644,8 @@ function phaseRapidFireBurst( I64 brokerIpAddress ) -> I64:
     the end.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
 
     Returns:
         I64:
@@ -649,7 +663,7 @@ function phaseRapidFireBurst( I64 brokerIpAddress ) -> I64:
 
     I64 phaseStartNanos = currentTimeNanos()
 
-    KafkaProducer burstProducer = new KafkaProducer( "stress-burst-producer", brokerIpAddress, BROKER_PORT )
+    KafkaProducer burstProducer = new KafkaProducer( "stress-burst-producer", brokerAddress )
     burstProducer.setAcks( 0 )
     burstProducer.setBatchSize( 65536 )
     burstProducer.setLingerMs( 0 )
@@ -659,14 +673,11 @@ function phaseRapidFireBurst( I64 brokerIpAddress ) -> I64:
     while burstIndex < burstMessageCount:
         I64 targetPartition = burstIndex - ( burstIndex / PARTITION_COUNT ) * PARTITION_COUNT
 
-        I64 keyAddress = buildMessageKey( burstIndex )
-        I64 keyLength = 4 + stringLen( intToString( burstIndex ) )
+        String messageKey = buildMessageKey( burstIndex )
+        String messageValue = buildMessageValue( burstIndex, targetPartition )
 
-        I64 valueAddress = buildMessageValue( burstIndex, targetPartition )
-        I64 valueLength = MAX_MESSAGE_VALUE_LENGTH
-
-        KafkaFuture burstFuture = burstProducer.sendToPartition( TOPIC_NAME, targetPartition, keyAddress, keyLength, valueAddress, valueLength )
-        burstBytesSent = burstBytesSent + keyLength + valueLength
+        KafkaFuture burstFuture = burstProducer.sendToPartition( TOPIC_NAME, targetPartition, messageKey, messageValue )
+        burstBytesSent = burstBytesSent + stringLen( messageKey ) + stringLen( messageValue )
 
         burstIndex = burstIndex + 1
 
@@ -701,7 +712,7 @@ function phaseRapidFireBurst( I64 brokerIpAddress ) -> I64:
 
     return burstMessageCount
 
-function phaseClusterInspection( I64 brokerIpAddress ) -> Void:
+function phaseClusterInspection( String brokerAddress ) -> Void:
 
     """
     Phase 6: Cluster inspection via admin API. Describes the cluster
@@ -709,8 +720,8 @@ function phaseClusterInspection( I64 brokerIpAddress ) -> Void:
     the result.
 
     Parameters:
-        brokerIpAddress (I64):
-            Packed IPv4 address of the broker.
+        brokerAddress (String):
+            Broker address in "host:port" format.
 
     Complexity:
         Time: O(network)
@@ -719,7 +730,7 @@ function phaseClusterInspection( I64 brokerIpAddress ) -> Void:
 
     printHeader( "[PHASE 6] Cluster Inspection" )
 
-    KafkaAdminClient inspector = new KafkaAdminClient( "stress-inspector", brokerIpAddress, BROKER_PORT )
+    KafkaAdminClient inspector = new KafkaAdminClient( "stress-inspector", brokerAddress )
 
     ClusterDescription cluster = inspector.describeCluster()
     puts( "  controller ID:", cluster.controllerId )
@@ -755,41 +766,31 @@ function main() -> I64:
 
     puts( "" )
     printHeader( "KAFKA STRESS TEST" )
-    puts( "  broker:  127.0.0.1:9092" )
+    puts( "  broker: ", BROKER_ADDRESS )
     puts( "  topic:   testing" )
     puts( "  target: ", PRODUCE_MESSAGE_COUNT, "messages" )
     puts( "" )
 
-    I64 brokerIpAddress = parseIpv4String( BROKER_IP_STRING )
-    if brokerIpAddress == 0:
-        puts( "ERROR: failed to parse broker IP" )
-        return 1
-
     I64 totalStartNanos = currentTimeNanos()
 
-    # Phase 1: Admin setup
-    I64 adminResult = phaseAdminSetup( brokerIpAddress )
+    I64 adminResult = phaseAdminSetup( BROKER_ADDRESS )
     if adminResult != 0:
         puts( "FATAL: admin setup failed" )
         return 1
 
-    # Phase 2: Producer stress
-    I64 producedCount = phaseProducerStress( brokerIpAddress )
+    I64 producedCount = phaseProducerStress( BROKER_ADDRESS )
     if producedCount < 0:
         puts( "FATAL: producer stress failed" )
         return 1
 
-    # Phase 3: Consumer verify
-    I64 consumedCount = phaseConsumerVerify( brokerIpAddress, producedCount )
+    String consumerGroupId = "stress-" + intToString( totalStartNanos / 1000000 )
+    I64 consumedCount = phaseConsumerVerify( BROKER_ADDRESS, producedCount, consumerGroupId )
 
-    # Phase 4: Multi-partition targeted
-    I64 targetedCount = phaseMultiPartitionStress( brokerIpAddress )
+    I64 targetedCount = phaseMultiPartitionStress( BROKER_ADDRESS )
 
-    # Phase 5: Rapid-fire burst
-    I64 burstCount = phaseRapidFireBurst( brokerIpAddress )
+    I64 burstCount = phaseRapidFireBurst( BROKER_ADDRESS )
 
-    # Phase 6: Cluster inspection
-    phaseClusterInspection( brokerIpAddress )
+    phaseClusterInspection( BROKER_ADDRESS )
 
     I64 totalEndNanos = currentTimeNanos()
     I64 totalElapsedMs = ( totalEndNanos - totalStartNanos ) / 1000000
