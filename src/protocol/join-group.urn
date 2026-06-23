@@ -22,21 +22,28 @@
 
 package kafka.protocol.join_group
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
-from uranite.functions.builtin import ptrToString
-from protocol.types import {
-    writeString, readString,
-    writeBytes, readBytes,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactBytes, readCompactBytes,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readBytes,
+    readCompactArrayLength,
+    readCompactBytes,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeBytes,
+    writeCompactArrayLength,
+    writeCompactBytes,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
-public class JoinGroupProtocol:
+public struct JoinGroupProtocol:
 
     """
     A protocol entry in a JoinGroup request. Each entry describes a
@@ -392,8 +399,8 @@ public class JoinGroupResponse:
             self.membersAddress = 0
 
 export {
+    JoinGroupMember,
     JoinGroupProtocol,
     JoinGroupRequest,
-    JoinGroupMember,
     JoinGroupResponse
 }
