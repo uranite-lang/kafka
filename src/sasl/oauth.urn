@@ -25,10 +25,10 @@
 
 package kafka.sasl.oauth
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.encoding.binary import copyBytes
-from sasl.mechanism import SaslMechanism
+from uranite.io.syscall import stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public class OAuthBearerMechanism implements SaslMechanism:
 
@@ -123,10 +123,27 @@ public class OAuthBearerMechanism implements SaslMechanism:
 
         return self.messageLength
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process the server's OAUTHBEARER response.
+        Process the server's OAUTHBEARER response from a String.
+
+        Parameters:
+            serverResponse (String):
+                The server's response.
+
+        Returns:
+            Boolean:
+                True (single-step mechanism).
+        """
+
+        self.completed = True
+        return True
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's OAUTHBEARER response from raw bytes.
 
         Parameters:
             serverBytesAddress (I64):
