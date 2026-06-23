@@ -1,13 +1,14 @@
 package testing
 
-from structs import {
-    TopicPartition, BrokerMetadata, PartitionMetadata,
-    OffsetAndMetadata, OffsetAndTimestamp
-}
-from uranite.testing.assertions import {
-    assertEqualI64, assertEqualStr, assertTrue
+from kafka.structs import {
+    BrokerMetadata,
+    OffsetAndMetadata,
+    OffsetAndTimestamp,
+    PartitionMetadata,
+    TopicPartition
 }
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64, assertEqualStr, assertTrue
 
 public function main() -> I32:
     putsln( "=== Kafka Structs Tests ===" )
@@ -17,15 +18,15 @@ public function main() -> I32:
     assertEqualI64( 3, topicPartition.partition, "TopicPartition partition" )
     putsln( "TopicPartition OK" )
 
-    BrokerMetadata broker = new BrokerMetadata( 1, "localhost", 9092, None )
+    BrokerMetadata broker = new BrokerMetadata( 1, 2130706433, 9092, None )
     assertEqualI64( 1, broker.nodeId, "BrokerMetadata nodeId" )
-    assertEqualStr( "localhost", broker.host, "BrokerMetadata host" )
+    assertEqualI64( 2130706433, broker.ipAddress, "BrokerMetadata ipAddress" )
     assertEqualI64( 9092, broker.port, "BrokerMetadata port" )
     putsln( "BrokerMetadata OK" )
 
-    BrokerMetadata brokerWithRack = new BrokerMetadata( 2, "broker2", 9093, "us-east-1a" )
+    BrokerMetadata brokerWithRack = new BrokerMetadata( 2, 167772674, 9093, "us-east-1a" )
     assertEqualI64( 2, brokerWithRack.nodeId, "BrokerMetadata with rack nodeId" )
-    assertEqualStr( "broker2", brokerWithRack.host, "BrokerMetadata with rack host" )
+    assertEqualI64( 167772674, brokerWithRack.ipAddress, "BrokerMetadata with rack ipAddress" )
     assertEqualI64( 9093, brokerWithRack.port, "BrokerMetadata with rack port" )
     putsln( "BrokerMetadata with rack OK" )
 
