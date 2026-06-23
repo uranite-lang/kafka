@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/api-versions.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/api-versions.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,14 +22,17 @@
 
 package kafka.protocol.api_versions
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import writeByteAt, readByteAt
-from protocol.types import {
-    writeTaggedFields, skipTaggedFields,
-    readCompactString, readCompactArrayLength, writeCompactArrayLength
+from kafka.protocol.api import API_API_VERSIONS
+from kafka.protocol.types import {
+    readCompactArrayLength,
+    readCompactString,
+    skipTaggedFields,
+    writeCompactArrayLength,
+    writeTaggedFields
 }
-from protocol.api import API_API_VERSIONS
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 API_VERSION_ENTRY_SIZE = 24
 """
@@ -74,7 +77,7 @@ public class ApiVersionsRequest:
         if self.apiVersion >= 3:
             writeTaggedFields( buffer )
 
-public class ApiVersionEntry:
+public struct ApiVersionEntry:
 
     """
     A single entry from the ApiVersions response describing the version
@@ -261,7 +264,7 @@ public class ApiVersionsResponse:
 
 export {
     API_VERSION_ENTRY_SIZE,
-    ApiVersionsRequest,
     ApiVersionEntry,
+    ApiVersionsRequest,
     ApiVersionsResponse
 }

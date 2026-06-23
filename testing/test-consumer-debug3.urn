@@ -1,0 +1,83 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, SubscriptionState, TopicPartitionState
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import FetchPartitionResponse, FetchRequest, FetchResponse, FetchTopicResponse
+from kafka.protocol.header import readResponseHeader
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import stringToPtr
+
+function main() -> I64:
+    puts( "=== consumer fetch debug ===" )
+
+
+    KafkaClient client = new KafkaClient( "fetch-debug" )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrapped:", bootstrapped )
+
+    if not bootstrapped:
+        puts( "FAIL: bootstrap" )
+        return 1
+
+    ClusterMetadata clusterMetadata = client.getClusterMetadata()
+    I64 leaderId = clusterMetadata.leaderForPartition( "testing", 0 )
+    puts( "2. leader for partition 0:", leaderId )
+
+    if leaderId < 0:
+        puts( "FAIL: no leader" )
+        return 1
+
+    ?BrokerConnection connection = client.connectionForBroker( leaderId )
+    if connection is None:
+        puts( "FAIL: no connection" )
+        return 1
+
+    puts( "3. sending fetch from offset 0..." )
+    BinaryBuffer requestBody = new BinaryBuffer( 512 )
+    FetchRequest fetchRequest = new FetchRequest( 4, 500, 1, 52428800 )
+    fetchRequest.addPartition( "testing", 0, 0, 1048576 )
+    fetchRequest.encode( requestBody )
+
+    I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
+    requestBody.destroy()
+    puts( "4. correlationId:", correlationId )
+
+    if correlationId < 0:
+        puts( "FAIL: send" )
+        return 1
+
+    ?BinaryBuffer maybeResponse = connection.receiveResponse()
+    if maybeResponse is None:
+        puts( "FAIL: no response" )
+        return 1
+
+    BinaryBuffer responseBuffer = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" responseBuffer ) : input( "r" maybeResponse ) : clobber()
+
+    readResponseHeader( responseBuffer, 0 )
+    FetchResponse fetchResponse = new FetchResponse()
+    fetchResponse.decode( responseBuffer, 4 )
+
+    puts( "5. topicCount:", fetchResponse.topicCount )
+
+    if fetchResponse.topicCount > 0:
+        FetchTopicResponse topicResp = fetchResponse.getTopicResponse( 0 )
+        puts( "6. topicResp partitionCount:", topicResp.partitionCount )
+
+        if topicResp.partitionCount > 0:
+            FetchPartitionResponse partResp = topicResp.getPartitionResponse( 0 )
+            puts( "7. errorCode:", partResp.errorCode )
+            puts( "8. highWatermark:", partResp.highWatermark )
+            puts( "9. recordBatchLength:", partResp.recordBatchLength )
+            puts( "10. recordBatchAddress:", partResp.recordBatchAddress )
+
+    responseBuffer.destroy()
+    client.close()
+    puts( "done" )
+    return 0

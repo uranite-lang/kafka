@@ -1,0 +1,31 @@
+package testing
+
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
+from uranite.io.console import puts
+
+function main() -> I64:
+    puts( "=== consumer debug ===" )
+
+
+    KafkaConsumer consumer = new KafkaConsumer( "debug-consumer", "127.0.0.1:9092", "debug-group" )
+    consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
+    consumer.setFetchMinBytes( 1 )
+    consumer.setFetchMaxWaitMs( 500 )
+    puts( "1. consumer created" )
+
+    Boolean subscribed = consumer.subscribe( "testing" )
+    puts( "2. subscribed:", subscribed )
+
+    if not subscribed:
+        puts( "FAIL: subscribe" )
+        return 1
+
+    puts( "3. polling..." )
+    FetchedRecords records = consumer.poll( 5000 )
+    puts( "4. records:", records.count() )
+
+    consumer.close()
+    puts( "done" )
+    return 0

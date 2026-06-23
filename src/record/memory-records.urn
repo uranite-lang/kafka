@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/record/memory-records.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/record/memory-records.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -26,17 +26,17 @@
 
 package kafka.record.memoryrecords
 
+from kafka.record.batch import MAGIC_VALUE, RecordBatch
+from kafka.record.legacy-batch import LOG_OVERHEAD, LegacyRecordBatch
+from kafka.record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
 from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
 from uranite.io.syscall import readByteAt
-from record.batch import RecordBatch, MAGIC_VALUE
-from record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
-from record.legacy-batch import LegacyRecordBatch, LOG_OVERHEAD
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 BATCH_TYPE_MODERN = 2
 const I64 BATCH_TYPE_LEGACY = 1
 
-public class BatchEntry:
+public struct BatchEntry:
 
     """
     A single entry in MemoryRecords representing either a modern
@@ -311,7 +311,8 @@ public class MemoryRecords:
             self.dataAddress = 0
 
 export {
-    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
+    BATCH_TYPE_LEGACY,
+    BATCH_TYPE_MODERN,
     BatchEntry,
     MemoryRecords
 }

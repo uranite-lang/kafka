@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/metadata.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/metadata.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -23,17 +23,23 @@
 
 package kafka.protocol.metadata
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from uranite.functions.builtin import ptrToString
-from protocol.types import {
-    writeString, readString, readNullableString,
-    writeCompactString, readCompactString,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
 public class MetadataRequest:
 
@@ -178,7 +184,7 @@ public class MetadataRequest:
             dealloc( self.topicNamesAddress )
             self.topicNamesAddress = 0
 
-public class BrokerInfo:
+public struct BrokerInfo:
 
     """
     Broker metadata from a Metadata response: node ID, host, and port.
@@ -547,9 +553,9 @@ public class MetadataResponse:
             self.topicsAddress = 0
 
 export {
-    MetadataRequest,
     BrokerInfo,
+    MetadataRequest,
+    MetadataResponse,
     PartitionInfo,
-    TopicInfo,
-    MetadataResponse
+    TopicInfo
 }

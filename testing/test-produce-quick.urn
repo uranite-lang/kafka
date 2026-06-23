@@ -1,0 +1,26 @@
+package testing
+
+from kafka.future import KafkaFuture
+from kafka.producer.producer import KafkaProducer
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.console import puts
+
+
+function main() -> I64:
+    puts( "=== quick produce ===" )
+
+    KafkaProducer producer = new KafkaProducer( "quick-producer", "127.0.0.1:9092" )
+    producer.setAcks( 1 )
+    puts( "producer created" )
+
+    I64 messageIndex = 0
+    while messageIndex < 100:
+        I64 targetPartition = messageIndex - ( messageIndex / 3 ) * 3
+        KafkaFuture sendFuture = producer.sendToPartition( "testing", targetPartition, "", "hello-from-uranite" )
+        messageIndex = messageIndex + 1
+
+    producer.flush()
+    puts( "produced 100 messages" )
+    producer.close()
+    puts( "=== done ===" )
+    return 0

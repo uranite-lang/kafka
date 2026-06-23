@@ -1,0 +1,81 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import {
+    FetchPartitionData,
+    FetchPartitionResponse,
+    FetchRequest,
+    FetchResponse,
+    FetchTopicData,
+    FetchTopicResponse
+}
+from kafka.protocol.header import readResponseHeader
+from kafka.record.batch import RecordBatch
+from kafka.record.memory-records import BatchEntry, MemoryRecords
+from kafka.record.record import KafkaRecord
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+
+function main() -> I64:
+    puts( "=== fetch decode test ===" )
+
+
+    KafkaClient client = new KafkaClient( "fetch-decode" )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrapped:", bootstrapped )
+
+    ClusterMetadata clusterMetadata = client.getClusterMetadata()
+    I64 leaderId = clusterMetadata.leaderForPartition( "testing", 0 )
+
+    ?BrokerConnection connection = client.connectionForBroker( leaderId )
+
+    BinaryBuffer requestBody = new BinaryBuffer( 512 )
+    FetchRequest fetchRequest = new FetchRequest( 4, 500, 1, 1048576 )
+    FetchTopicData fetchTopic = new FetchTopicData( "testing" )
+    FetchPartitionData fetchPartition = new FetchPartitionData( 0, 0, 1048576 )
+    fetchTopic.addPartition( fetchPartition )
+    fetchRequest.addTopic( fetchTopic )
+    fetchRequest.encode( requestBody )
+
+    I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
+    requestBody.destroy()
+
+    ?BinaryBuffer maybeResponse = connection.receiveResponse()
+    BinaryBuffer responseBuffer = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" responseBuffer ) : input( "r" maybeResponse ) : clobber()
+
+    readResponseHeader( responseBuffer, 0 )
+    FetchResponse fetchResponse = new FetchResponse()
+    fetchResponse.decode( responseBuffer, 4 )
+
+    puts( "2. topicCount:", fetchResponse.topicCount )
+
+    if fetchResponse.topicCount > 0:
+        # use intermediate variables to avoid chained calls
+        FetchTopicResponse topicResp = fetchResponse.getTopicResponse( 0 )
+        puts( "3. partitionCount:", topicResp.partitionCount )
+
+        if topicResp.partitionCount > 0:
+            FetchPartitionResponse partResp = topicResp.getPartitionResponse( 0 )
+            puts( "4. errorCode:", partResp.errorCode )
+            puts( "5. highWatermark:", partResp.highWatermark )
+            puts( "6. recordBatchLength:", partResp.recordBatchLength )
+            puts( "7. recordBatchAddress:", partResp.recordBatchAddress )
+
+            if partResp.recordBatchLength > 0:
+                MemoryRecords memoryRecords = new MemoryRecords( partResp.recordBatchAddress, partResp.recordBatchLength )
+                I64 batchCount = memoryRecords.batchCount()
+                puts( "8. batchCount:", batchCount )
+
+                if batchCount > 0:
+                    BatchEntry firstBatch = memoryRecords.getBatch( 0 )
+                    puts( "9. batchType:", firstBatch.batchType )
+                    puts( "10. batchAddress:", firstBatch.batchAddress )
+
+    responseBuffer.destroy()
+    client.close()
+    puts( "done" )
+    return 0

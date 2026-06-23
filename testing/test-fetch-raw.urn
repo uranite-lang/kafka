@@ -1,0 +1,109 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import FetchPartitionData, FetchRequest, FetchResponse, FetchTopicData
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import readByteAt
+
+function main() -> I64:
+    puts( "=== raw fetch debug ===" )
+
+
+    KafkaClient client = new KafkaClient( "raw-fetch" )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrapped:", bootstrapped )
+
+    ClusterMetadata clusterMetadata = client.getClusterMetadata()
+    I64 leaderId = clusterMetadata.leaderForPartition( "testing", 0 )
+    puts( "2. leader:", leaderId )
+
+    ?BrokerConnection connection = client.connectionForBroker( leaderId )
+
+    BinaryBuffer requestBody = new BinaryBuffer( 512 )
+    FetchRequest fetchRequest = new FetchRequest( 4, 500, 1, 52428800 )
+    FetchTopicData fetchTopic = new FetchTopicData( "testing" )
+    FetchPartitionData fetchPartition = new FetchPartitionData( 0, 0, 1048576 )
+    fetchTopic.addPartition( fetchPartition )
+    fetchRequest.addTopic( fetchTopic )
+    fetchRequest.encode( requestBody )
+
+    I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
+    requestBody.destroy()
+    puts( "3. correlationId:", correlationId )
+
+    ?BinaryBuffer maybeResponse = connection.receiveResponse()
+    BinaryBuffer responseBuffer = new BinaryBuffer( 1 )
+    asm volatile "movq $1, $0" : output( "=r" responseBuffer ) : input( "r" maybeResponse ) : clobber()
+
+    I64 bufAddr = responseBuffer.address()
+    I64 bufReadPos = responseBuffer.readPos()
+    I64 bufWritePos = responseBuffer.position()
+    puts( "4. readPos:", bufReadPos )
+    puts( "5. writePos:", bufWritePos )
+
+    # dump first 20 bytes
+    I64 dumpIndex = 0
+    while dumpIndex < 20:
+        I64 byteValue = readByteAt( bufAddr, dumpIndex )
+        puts( "  byte", dumpIndex, "=", byteValue )
+        dumpIndex = dumpIndex + 1
+
+    # read correlation id (4 bytes)
+    I64 respCorrelation = responseBuffer.getI32()
+    puts( "6. correlationId:", respCorrelation )
+    puts( "7. readPos after header:", responseBuffer.readPos() )
+
+    # throttleTimeMs (4 bytes, v >= 1)
+    I64 throttleTime = responseBuffer.getI32()
+    puts( "8. throttleTimeMs:", throttleTime )
+    puts( "9. readPos after throttle:", responseBuffer.readPos() )
+
+    # topicArrayLength (4 bytes)
+    I64 topicArrayLen = responseBuffer.getI32()
+    puts( "10. topicArrayLength:", topicArrayLen )
+    puts( "11. readPos after topics:", responseBuffer.readPos() )
+
+    if topicArrayLen > 0:
+        I64 topicNameLen = responseBuffer.getI16()
+        puts( "12. topicNameLen:", topicNameLen )
+
+        I64 nameByteIndex = 0
+        while nameByteIndex < topicNameLen and nameByteIndex < 20:
+            I64 nameReadPos = responseBuffer.readPos()
+            I64 nameByte = readByteAt( bufAddr, nameReadPos )
+            puts( "  name byte:", nameByte )
+            responseBuffer.getI8()
+            nameByteIndex = nameByteIndex + 1
+
+        puts( "13. after topic name readPos:", responseBuffer.readPos() )
+
+        I64 partArrayLen = responseBuffer.getI32()
+        puts( "14. partitionArrayLength:", partArrayLen )
+
+        if partArrayLen > 0:
+            I64 partIndex = responseBuffer.getI32()
+            I64 errorCode = responseBuffer.getI16()
+            I64 highWatermark = responseBuffer.getI64()
+            puts( "15. partIndex:", partIndex )
+            puts( "16. errorCode:", errorCode )
+            puts( "17. highWatermark:", highWatermark )
+
+            # v4: lastStableOffset
+            I64 lastStableOffset = responseBuffer.getI64()
+            puts( "18. lastStableOffset:", lastStableOffset )
+
+            # v4: abortedTxnCount
+            I64 abortedTxnCount = responseBuffer.getI32()
+            puts( "19. abortedTxnCount:", abortedTxnCount )
+
+            # recordBatchSize
+            I64 recordBatchSize = responseBuffer.getI32()
+            puts( "20. recordBatchSize:", recordBatchSize )
+
+    client.close()
+    puts( "done" )
+    return 0

@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/sasl/scram.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/sasl/scram.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -28,16 +28,16 @@
 
 package kafka.sasl.scram
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
-from uranite.encoding.binary import copyBytes
-from uranite.encoding.base64 import base64Encode, base64Decode, base64EncodedLength, base64DecodedLength
-from uranite.crypto.sha256 import Sha256, SHA256_DIGEST_SIZE
-from uranite.crypto.sha512 import Sha512, SHA512_DIGEST_SIZE
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.crypto.hmac import hmacSha256, hmacSha512
 from uranite.crypto.pbkdf2 import pbkdf2HmacSha256, pbkdf2HmacSha512
-from uranite.functions.builtin import ptrToString, substring, indexOf
-from sasl.mechanism import SaslMechanism
+from uranite.crypto.sha256 import SHA256_DIGEST_SIZE, Sha256
+from uranite.crypto.sha512 import SHA512_DIGEST_SIZE, Sha512
+from uranite.encoding.base64 import base64Decode, base64DecodedLength, base64Encode, base64EncodedLength
+from uranite.encoding.binary import copyBytes
+from uranite.functions.builtin import indexOf, ptrToString, substring
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 SCRAM_STATE_INITIAL = 0
 """Initial state: ready to generate client-first-message."""
@@ -475,10 +475,32 @@ public class ScramMechanism implements SaslMechanism:
             self.state = SCRAM_STATE_CLIENT_FIRST_SENT
         return self.currentMessageLength
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process the server's authentication response.
+        Process the server's authentication response from a String.
+
+        Parameters:
+            serverResponse (String):
+                The server's response.
+
+        Returns:
+            Boolean:
+                True when the exchange is complete.
+
+        Complexity:
+            Time: O(iterations) for PBKDF2 in first receive
+            Space: O(digest_size)
+        """
+
+        I64 responseAddress = stringToPtr( serverResponse )
+        I64 responseLength = stringLen( serverResponse )
+        return self.receiveRaw( responseAddress, responseLength )
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's authentication response from raw bytes.
 
         In state CLIENT_FIRST_SENT: parses server-first-message, derives
         salted password, builds client-final-message with proof.
@@ -541,8 +563,11 @@ public class ScramMechanism implements SaslMechanism:
             self.saltedPasswordAddress = 0
 
 export {
-    SCRAM_STATE_INITIAL, SCRAM_STATE_CLIENT_FIRST_SENT,
-    SCRAM_STATE_CLIENT_FINAL_SENT, SCRAM_STATE_COMPLETE,
-    SCRAM_SHA_256, SCRAM_SHA_512,
+    SCRAM_SHA_256,
+    SCRAM_SHA_512,
+    SCRAM_STATE_CLIENT_FINAL_SENT,
+    SCRAM_STATE_CLIENT_FIRST_SENT,
+    SCRAM_STATE_COMPLETE,
+    SCRAM_STATE_INITIAL,
     ScramMechanism
 }

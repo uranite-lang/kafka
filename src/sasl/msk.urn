@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/sasl/msk.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/sasl/msk.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -46,12 +46,12 @@
 
 package kafka.sasl.msk
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
-from uranite.encoding.binary import copyBytes
-from uranite.crypto.sha256 import sha256, Sha256
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.crypto.hmac import hmacSha256
-from sasl.mechanism import SaslMechanism
+from uranite.crypto.sha256 import Sha256, sha256
+from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 MSK_STATE_INITIAL = 0
 const I64 MSK_STATE_SENT = 1
@@ -155,11 +155,36 @@ public class MskIamMechanism implements SaslMechanism:
 
         return self.payloadLength
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process the server's response. MSK IAM is single-round-trip:
-        the server returns an empty success or error JSON response.
+        Process the server's response from a String. MSK IAM is
+        single-round-trip.
+
+        Parameters:
+            serverResponse (String):
+                The server's response.
+
+        Returns:
+            Boolean:
+                True when authentication is complete.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        if self.state == MSK_STATE_INITIAL:
+            self.state = MSK_STATE_COMPLETE
+            self.authenticated = True
+            return True
+        return True
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's response from raw bytes. MSK IAM is
+        single-round-trip.
 
         Parameters:
             serverBytesAddress (I64):
@@ -800,6 +825,8 @@ public class MskIamMechanism implements SaslMechanism:
         return seconds
 
 export {
-    MskIamMechanism,
-    MSK_STATE_INITIAL, MSK_STATE_SENT, MSK_STATE_COMPLETE
+    MSK_STATE_COMPLETE,
+    MSK_STATE_INITIAL,
+    MSK_STATE_SENT,
+    MskIamMechanism
 }

@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/record/compressor.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/record/compressor.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -28,13 +28,13 @@
 
 package kafka.record.compressor
 
+from uranite.compression.gzip import gzipCompress, gzipDecompress
+from uranite.compression.lz4 import lz4FrameCompress, lz4FrameDecompress, lz4MaxCompressedSize
+from uranite.compression.snappy import snappyMaxCompressedLength, snappyXerialCompress, snappyXerialDecompress
+from uranite.compression.zstd import zstdCompress, zstdDecompress, zstdMaxCompressedSize
+from uranite.encoding.binary import copyBytes
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from uranite.encoding.binary import copyBytes
-from uranite.compression.gzip import gzipCompress, gzipDecompress
-from uranite.compression.snappy import snappyXerialCompress, snappyXerialDecompress, snappyMaxCompressedLength
-from uranite.compression.lz4 import lz4FrameCompress, lz4FrameDecompress, lz4MaxCompressedSize
-from uranite.compression.zstd import zstdCompress, zstdDecompress, zstdMaxCompressedSize
 
 const I64 COMPRESSION_NONE = 0
 const I64 COMPRESSION_GZIP = 1
@@ -195,9 +195,12 @@ public function compressionName( I64 codec ) -> String:
     return "unknown"
 
 export {
-    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
-    COMPRESSION_LZ4, COMPRESSION_ZSTD,
+    COMPRESSION_GZIP,
+    COMPRESSION_LZ4,
+    COMPRESSION_NONE,
+    COMPRESSION_SNAPPY,
+    COMPRESSION_ZSTD,
     compressRecords,
-    decompressRecords,
-    compressionName
+    compressionName,
+    decompressRecords
 }

@@ -1,0 +1,40 @@
+package testing
+
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.console import puts
+
+
+function main() -> I64:
+    puts( "=== consumer debug4 ===" )
+
+    puts( "1. creating consumer" )
+    KafkaConsumer consumer = new KafkaConsumer( "debug-consumer", "127.0.0.1:9092", "debug-group-4" )
+    puts( "2. consumer created" )
+
+    consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
+    consumer.setFetchMinBytes( 1 )
+    consumer.setFetchMaxWaitMs( 500 )
+    puts( "3. consumer configured" )
+
+    Boolean subscribed = consumer.subscribe( "testing" )
+    puts( "4. subscribed:", subscribed )
+
+    I64 pollIndex = 0
+    I64 totalRecords = 0
+    while pollIndex < 5:
+        I64 beforeNanos = currentTimeNanos()
+        FetchedRecords records = consumer.poll( 1000 )
+        I64 afterNanos = currentTimeNanos()
+        I64 elapsedMs = ( afterNanos - beforeNanos ) / 1000000
+        I64 recordCount = records.count()
+        totalRecords = totalRecords + recordCount
+        puts( "5. poll", pollIndex, "records:", recordCount, "elapsed ms:", elapsedMs, "total:", totalRecords )
+        pollIndex = pollIndex + 1
+
+    consumer.close()
+    puts( "6. consumer closed" )
+    puts( "=== done ===" )
+    return 0

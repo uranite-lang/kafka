@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/sasl/gssapi.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/sasl/gssapi.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -32,15 +32,20 @@
 
 package kafka.sasl.gssapi
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.encoding.binary import copyBytes
 from uranite.encoding.der import {
-    DerElement, derParseElement, derParseSequence,
-    derIterateSequence, derCountSequenceElements,
-    DER_TAG_SEQUENCE, DER_TAG_OID, DER_TAG_OCTET_STRING
+    DER_TAG_OCTET_STRING,
+    DER_TAG_OID,
+    DER_TAG_SEQUENCE,
+    DerElement,
+    derCountSequenceElements,
+    derIterateSequence,
+    derParseElement,
+    derParseSequence
 }
-from sasl.mechanism import SaslMechanism
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 GSSAPI_STATE_INITIAL = 0
 const I64 GSSAPI_STATE_AP_REP_RECEIVED = 1
@@ -146,11 +151,35 @@ public class GssapiMechanism implements SaslMechanism:
 
         return self.tokenLength
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process a server GSSAPI response token. Advances the handshake
-        state machine through AP-REP reception and QoP negotiation.
+        Process a server GSSAPI response from a String. Advances the
+        handshake state machine through AP-REP reception and QoP negotiation.
+
+        Parameters:
+            serverResponse (String):
+                The server's response.
+
+        Returns:
+            Boolean:
+                True when authentication exchange is complete.
+
+        Complexity:
+            Time: O(response length)
+            Space: O(1)
+        """
+
+        I64 responseAddress = stringToPtr( serverResponse )
+        I64 responseLength = stringLen( serverResponse )
+        return self.receiveRaw( responseAddress, responseLength )
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process a server GSSAPI response token from raw bytes. Advances
+        the handshake state machine through AP-REP reception and QoP
+        negotiation.
 
         Parameters:
             serverBytesAddress (I64):
@@ -597,8 +626,10 @@ public class GssapiMechanism implements SaslMechanism:
         asm volatile "mov $$3, %rax; mov $1, %rdi; syscall; mov %rax, $0" : output( "=r" closeResult ) : input( "r" fileDescriptor ) : clobber( "rax", "rdi", "rcx", "r11" )
 
 export {
-    GssapiMechanism,
-    GSSAPI_STATE_INITIAL, GSSAPI_STATE_AP_REP_RECEIVED,
-    GSSAPI_STATE_QOP_SENT, GSSAPI_STATE_COMPLETE,
-    GSSAPI_QOP_AUTH_ONLY
+    GSSAPI_QOP_AUTH_ONLY,
+    GSSAPI_STATE_AP_REP_RECEIVED,
+    GSSAPI_STATE_COMPLETE,
+    GSSAPI_STATE_INITIAL,
+    GSSAPI_STATE_QOP_SENT,
+    GssapiMechanism
 }

@@ -1,16 +1,30 @@
 package testing
 
-from protocol.api import {
-    API_PRODUCE, API_FETCH, API_LIST_OFFSETS, API_METADATA,
-    API_OFFSET_COMMIT, API_OFFSET_FETCH, API_FIND_COORDINATOR,
-    API_JOIN_GROUP, API_HEARTBEAT, API_LEAVE_GROUP, API_SYNC_GROUP,
-    API_SASL_HANDSHAKE, API_API_VERSIONS, API_SASL_AUTHENTICATE,
-    API_CREATE_TOPICS, API_DELETE_TOPICS, API_INIT_PRODUCER_ID,
-    API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_DESCRIBE_CONFIGS,
-    API_ALTER_CONFIGS
+from kafka.protocol.api import {
+    API_ADD_PARTITIONS_TO_TXN,
+    API_ALTER_CONFIGS,
+    API_API_VERSIONS,
+    API_CREATE_TOPICS,
+    API_DELETE_TOPICS,
+    API_DESCRIBE_CONFIGS,
+    API_END_TXN,
+    API_FETCH,
+    API_FIND_COORDINATOR,
+    API_HEARTBEAT,
+    API_INIT_PRODUCER_ID,
+    API_JOIN_GROUP,
+    API_LEAVE_GROUP,
+    API_LIST_OFFSETS,
+    API_METADATA,
+    API_OFFSET_COMMIT,
+    API_OFFSET_FETCH,
+    API_PRODUCE,
+    API_SASL_AUTHENTICATE,
+    API_SASL_HANDSHAKE,
+    API_SYNC_GROUP
 }
-from uranite.testing.assertions import assertEqualI64
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64
 
 public function main() -> I32:
     putsln( "=== Kafka Protocol API Keys Tests ===" )

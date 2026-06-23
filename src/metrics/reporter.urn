@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/metrics/reporter.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/metrics/reporter.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,9 +22,9 @@
 
 package kafka.metrics.reporter
 
+from kafka.metrics.kafka-metric import KafkaMetric
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from metrics.kafka-metric import KafkaMetric
 
 const I64 MAX_REPORTED_METRICS = 256
 
@@ -195,6 +195,6 @@ public class DictReporter implements MetricsReporter:
         return metric
 
 export {
-    MetricsReporter,
-    DictReporter
+    DictReporter,
+    MetricsReporter
 }

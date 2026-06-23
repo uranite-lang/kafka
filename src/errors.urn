@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/errors.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/errors.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -375,42 +375,42 @@ public function errorForCode( I64 errorCode ) -> BrokerResponseError:
     return new BrokerResponseError( "UnknownBrokerError", errorCode, "Unknown broker error code", False, False )
 
 export {
-    KafkaError,
-    KafkaConnectionError,
-    KafkaTimeoutError,
-    BrokerResponseError,
-    UnknownError,
-    OffsetOutOfRangeError,
-    CorruptMessageError,
-    UnknownTopicOrPartitionError,
-    InvalidFetchSizeError,
-    LeaderNotAvailableError,
-    NotLeaderForPartitionError,
-    RequestTimedOutError,
     BrokerNotAvailableError,
-    ReplicaNotAvailableError,
-    MessageTooLargeError,
-    StaleControllerEpochError,
-    OffsetMetadataTooLargeError,
-    GroupLoadInProgressError,
+    BrokerResponseError,
+    ClusterAuthorizationFailedError,
+    CorruptMessageError,
+    GroupAuthorizationFailedError,
     GroupCoordinatorNotAvailableError,
-    NotCoordinatorForGroupError,
-    InvalidTopicError,
-    RecordListTooLargeError,
-    NotEnoughReplicasError,
-    NotEnoughReplicasAfterAppendError,
-    InvalidRequiredAcksError,
+    GroupLoadInProgressError,
     IllegalGenerationError,
     InconsistentGroupProtocolError,
+    InvalidFetchSizeError,
     InvalidGroupIdError,
-    UnknownMemberIdError,
-    InvalidSessionTimeoutError,
-    RebalanceInProgressError,
-    TopicAlreadyExistsError,
     InvalidPartitionsError,
     InvalidReplicationFactorError,
+    InvalidRequiredAcksError,
+    InvalidSessionTimeoutError,
+    InvalidTopicError,
+    KafkaConnectionError,
+    KafkaError,
+    KafkaTimeoutError,
+    LeaderNotAvailableError,
+    MessageTooLargeError,
+    NotCoordinatorForGroupError,
+    NotEnoughReplicasAfterAppendError,
+    NotEnoughReplicasError,
+    NotLeaderForPartitionError,
+    OffsetMetadataTooLargeError,
+    OffsetOutOfRangeError,
+    RebalanceInProgressError,
+    RecordListTooLargeError,
+    ReplicaNotAvailableError,
+    RequestTimedOutError,
+    StaleControllerEpochError,
+    TopicAlreadyExistsError,
     TopicAuthorizationFailedError,
-    GroupAuthorizationFailedError,
-    ClusterAuthorizationFailedError,
+    UnknownError,
+    UnknownMemberIdError,
+    UnknownTopicOrPartitionError,
     errorForCode
 }

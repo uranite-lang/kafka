@@ -1,0 +1,137 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_FIND_COORDINATOR, API_JOIN_GROUP
+from kafka.protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
+from kafka.structs import BrokerMetadata
+from uranite.encoding.binary import copyBytes, writeI16Be, writeI32Be
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
+
+function main() -> I64:
+    puts( "=== joinGroup manual debug ===" )
+
+    KafkaClient client = new KafkaClient( "join-debug" )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrap:", bootOk )
+    if not bootOk:
+        return 1
+
+    ?BrokerConnection anyConn = client.leastLoadedConnection()
+    if anyConn is None:
+        puts( "2. no connection" )
+        return 1
+
+    puts( "2. FindCoordinator..." )
+    BinaryBuffer findBody = new BinaryBuffer( 256 )
+    FindCoordinatorRequest findReq = new FindCoordinatorRequest( "join-debug-group", 0, 0 )
+    findReq.encode( findBody )
+    I64 findCorrId = anyConn.sendRequest( API_FIND_COORDINATOR, 0, findBody )
+    findBody.destroy()
+    puts( "3. findCorrId:", findCorrId )
+
+    if findCorrId < 0:
+        puts( "FAIL: findCoordinator sendRequest" )
+        return 1
+
+    ?BinaryBuffer findRespBufOpt = anyConn.receiveResponse()
+    if findRespBufOpt is None:
+        puts( "FAIL: findCoordinator receiveResponse" )
+        return 1
+    BinaryBuffer findRespBuf = findRespBufOpt
+
+    readResponseHeader( findRespBuf, 0 )
+    FindCoordinatorResponse findResp = new FindCoordinatorResponse( 0 )
+    findResp.decode( findRespBuf, 0 )
+    findRespBuf.destroy()
+    puts( "4. coordinator errorCode:", findResp.errorCode )
+    puts( "5. coordinator nodeId:", findResp.nodeId )
+
+    if findResp.errorCode != 0:
+        puts( "FAIL: findCoordinator errorCode" )
+        return 1
+
+    ClusterMetadata metadata = client.getClusterMetadata()
+    puts( "6a. brokerCount:", metadata.getBrokerCount() )
+    I64 brokerIdx = metadata.findBrokerById( findResp.nodeId )
+    puts( "6b. findBrokerById(", findResp.nodeId, "):", brokerIdx )
+    if brokerIdx >= 0:
+        BrokerMetadata brokerMeta = metadata.getBroker( brokerIdx )
+        puts( "6c. broker ip:", brokerMeta.ipAddress, "port:", brokerMeta.port )
+    puts( "6d. calling connectionForBroker(", findResp.nodeId, ")..." )
+    ?BrokerConnection coordConnOpt = client.connectionForBroker( findResp.nodeId )
+    if coordConnOpt is None:
+        puts( "FAIL: connectionForBroker returned None" )
+        client.close()
+        return 1
+    BrokerConnection coordConn = coordConnOpt
+    puts( "7. coordConn ready:", coordConn.isReady(), "nodeId:", coordConn.nodeId )
+
+    puts( "8. building JoinGroup metadata..." )
+    String topicName = "testing"
+    I64 topicNameLen = stringLen( topicName )
+    I64 metadataSize = 2 + 4 + 2 + topicNameLen
+    I64 metadataAddr = alloc( metadataSize )
+    I64 metaOffset = 0
+    writeI16Be( metadataAddr, metaOffset, 0 )
+    metaOffset = metaOffset + 2
+    writeI32Be( metadataAddr, metaOffset, 1 )
+    metaOffset = metaOffset + 4
+    writeI16Be( metadataAddr, metaOffset, topicNameLen )
+    metaOffset = metaOffset + 2
+    I64 topicNameAddr = stringToPtr( topicName )
+    copyBytes( topicNameAddr, 0, metadataAddr, metaOffset, topicNameLen )
+    metaOffset = metaOffset + topicNameLen
+    puts( "9. metadata size:", metaOffset )
+
+    JoinGroupRequest joinReq = new JoinGroupRequest( 1, "join-debug-group", 10000, 60000, "", "consumer" )
+    JoinGroupProtocol rangeProto = new JoinGroupProtocol( "range", metadataAddr, metaOffset )
+    joinReq.addProtocol( rangeProto )
+    puts( "10. protocolCount:", joinReq.protocolCount )
+
+    BinaryBuffer joinBody = new BinaryBuffer( 1024 )
+    joinReq.encode( joinBody )
+    puts( "11. encoded size:", joinBody.position() )
+
+    I64 joinCorrId = coordConn.sendRequest( API_JOIN_GROUP, 1, joinBody )
+    joinBody.destroy()
+    puts( "12. joinCorrId:", joinCorrId )
+
+    if joinCorrId < 0:
+        puts( "FAIL: joinGroup sendRequest" )
+        dealloc( metadataAddr )
+        client.close()
+        return 1
+
+    puts( "13. waiting for response..." )
+    ?BinaryBuffer joinRespBufOpt = coordConn.receiveResponse()
+    if joinRespBufOpt is None:
+        puts( "FAIL: joinGroup receiveResponse None" )
+        dealloc( metadataAddr )
+        client.close()
+        return 1
+    BinaryBuffer joinRespBuf = joinRespBufOpt
+
+    puts( "14. got response, size:", joinRespBuf.remaining() )
+    readResponseHeader( joinRespBuf, 0 )
+    JoinGroupResponse joinResp = new JoinGroupResponse()
+    joinResp.decode( joinRespBuf, 1 )
+    joinRespBuf.destroy()
+
+    puts( "15. errorCode:", joinResp.errorCode )
+    puts( "16. generationId:", joinResp.generationId )
+    puts( "17. memberId:", joinResp.memberId )
+    puts( "18. leaderId:", joinResp.leaderId )
+    puts( "19. protocolName:", joinResp.protocolName )
+    puts( "20. memberCount:", joinResp.memberCount )
+
+    dealloc( metadataAddr )
+    client.close()
+    puts( "done" )
+    return 0

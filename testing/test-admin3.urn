@@ -1,0 +1,22 @@
+package testing
+
+from kafka.admin.admin import KafkaAdminClient
+from kafka.admin.types import NewTopic
+from uranite.io.console import puts
+
+
+function main() -> I64:
+
+    puts( "=== KafkaAdminClient creation test ===" )
+
+    puts( "1. IP parsed" )
+
+    puts( "2. new KafkaAdminClient..." )
+    KafkaAdminClient admin = new KafkaAdminClient( "test-admin", "127.0.0.1:9092" )
+    puts( "3. KafkaAdminClient created" )
+
+    puts( "4. closing..." )
+    admin.close()
+    puts( "5. done" )
+
+    return 0

@@ -1,0 +1,13 @@
+package testing
+
+from kafka.admin.admin import KafkaAdminClient
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr
+
+
+function main() -> I64:
+    puts( "=== test with syscall import ===" )
+    KafkaAdminClient admin = new KafkaAdminClient( "test", "127.0.0.1:9092" )
+    puts( "created" )
+    admin.close()
+    return 0

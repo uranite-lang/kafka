@@ -1,0 +1,39 @@
+package testing
+
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
+from uranite.io.console import puts
+from uranite.net.address import parseIpv4
+
+function main() -> I64:
+    puts( "=== api versions check ===" )
+
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
+
+    Boolean connected = connection.connect()
+    if not connected:
+        puts( "FAIL: connect" )
+        return 1
+
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "version ok:", versionOk )
+
+    I64 createTopicsMin = connection.apiMinVersion( 19 )
+    I64 createTopicsMax = connection.apiMaxVersion( 19 )
+    puts( "CreateTopics (19): min=", createTopicsMin, " max=", createTopicsMax )
+
+    I64 metadataMin = connection.apiMinVersion( 3 )
+    I64 metadataMax = connection.apiMaxVersion( 3 )
+    puts( "Metadata (3): min=", metadataMin, " max=", metadataMax )
+
+    I64 produceMin = connection.apiMinVersion( 0 )
+    I64 produceMax = connection.apiMaxVersion( 0 )
+    puts( "Produce (0): min=", produceMin, " max=", produceMax )
+
+    I64 fetchMin = connection.apiMinVersion( 1 )
+    I64 fetchMax = connection.apiMaxVersion( 1 )
+    puts( "Fetch (1): min=", fetchMin, " max=", fetchMax )
+
+    connection.destroy()
+    puts( "done" )
+    return 0

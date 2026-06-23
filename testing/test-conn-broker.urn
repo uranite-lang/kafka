@@ -1,0 +1,41 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from uranite.io.console import puts
+
+function main() -> I64:
+    puts( "=== connectionForBroker debug ===" )
+
+
+    KafkaClient client = new KafkaClient( "debug-conn" )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrap:", bootOk )
+    if not bootOk:
+        return 1
+
+    ClusterMetadata metadata = client.getClusterMetadata()
+    puts( "2. brokerCount:", metadata.getBrokerCount() )
+    puts( "3. controllerId:", metadata.getControllerId() )
+
+    I64 brokerIndex = metadata.findBrokerById( 0 )
+    puts( "4. findBrokerById(0):", brokerIndex )
+
+    if brokerIndex >= 0:
+        puts( "5. broker found at index:", brokerIndex )
+    else:
+        puts( "5. broker 0 NOT FOUND in metadata" )
+        return 1
+
+    puts( "6. calling connectionForBroker(0)..." )
+    ?BrokerConnection conn = client.connectionForBroker( 0 )
+    if conn is None:
+        puts( "7. connectionForBroker(0) returned None" )
+    else:
+        puts( "7. connectionForBroker(0) success, ready:", conn.isReady() )
+        puts( "8. nodeId:", conn.nodeId )
+
+    client.close()
+    puts( "done" )
+    return 0

@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/structs.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/structs.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,63 +22,11 @@
 
 package kafka.structs
 
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from uranite.net.socket import ipToInt
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
+from uranite.net.address import parseIpv4
 
-public function parseIpv4String( String ipString ) -> I64:
-
-    """
-    Parse a dotted-decimal IPv4 string into a packed 32-bit integer
-    suitable for socket operations.
-
-    Parameters:
-        ipString (String):
-            IPv4 address in "A.B.C.D" format.
-
-    Returns:
-        I64:
-            Packed IPv4 address, or 0 if parsing fails.
-
-    Complexity:
-        Time: O(n) where n is string length
-        Space: O(1)
-    """
-
-    I64 stringAddress = stringToPtr( ipString )
-    I64 stringLength = stringLen( ipString )
-    I64 octet1 = 0
-    I64 octet2 = 0
-    I64 octet3 = 0
-    I64 octet4 = 0
-    I64 currentOctet = 0
-    I64 dotCount = 0
-    I64 charIndex = 0
-
-    while charIndex < stringLength:
-        I64 byteValue = readByteAt( stringAddress, charIndex )
-        if byteValue < 0:
-            byteValue = byteValue + 256
-        if byteValue == 46:
-            if dotCount == 0:
-                octet1 = currentOctet
-            if dotCount == 1:
-                octet2 = currentOctet
-            if dotCount == 2:
-                octet3 = currentOctet
-            currentOctet = 0
-            dotCount = dotCount + 1
-        else:
-            currentOctet = currentOctet * 10 + ( byteValue - 48 )
-        charIndex = charIndex + 1
-
-    octet4 = currentOctet
-
-    if dotCount != 3:
-        return 0
-
-    return ipToInt( octet1, octet2, octet3, octet4 )
-
-public class TopicPartition:
+public struct TopicPartition:
 
     """
     Immutable identifier for a topic-partition pair. Used as the primary
@@ -102,7 +50,7 @@ public class TopicPartition:
         self.topic = topic
         self.partition = partition
 
-public class BrokerMetadata:
+public struct BrokerMetadata:
 
     """
     Connection metadata for a single Kafka broker node. Used by the
@@ -112,11 +60,37 @@ public class BrokerMetadata:
     public I64 nodeId
     public I64 ipAddress
     public I64 port
+    public String host
     public ?String rack
+
+    public function BrokerMetadata( self, I64 nodeId, String host, I64 port, ?String rack ) -> Void:
+
+        """
+        Construct broker metadata from a host string. The host is parsed
+        to a packed IPv4 address for socket operations.
+
+        Parameters:
+            nodeId (I64):
+                The broker's node identifier.
+            host (String):
+                IPv4 address as dotted-decimal string (e.g., "10.0.0.1").
+            port (I64):
+                The broker's listening port.
+            rack (?String):
+                Optional data center rack identifier.
+        """
+
+        self.nodeId = nodeId
+        self.host = host
+        self.ipAddress = parseIpv4( host )
+        self.port = port
+        self.rack = rack
 
     public function BrokerMetadata( self, I64 nodeId, I64 ipAddress, I64 port, ?String rack ) -> Void:
 
         """
+        Construct broker metadata from a raw IPv4 integer.
+
         Parameters:
             nodeId (I64):
                 The broker's node identifier.
@@ -131,9 +105,10 @@ public class BrokerMetadata:
         self.nodeId = nodeId
         self.ipAddress = ipAddress
         self.port = port
+        self.host = ""
         self.rack = rack
 
-public class PartitionMetadata:
+public struct PartitionMetadata:
 
     """
     Metadata for a single topic partition including the leader broker,
@@ -168,7 +143,7 @@ public class PartitionMetadata:
         self.isrAddress = 0
         self.errorCode = 0
 
-public class OffsetAndMetadata:
+public struct OffsetAndMetadata:
 
     """
     A committed offset with optional metadata string. Stored per
@@ -193,7 +168,7 @@ public class OffsetAndMetadata:
         self.metadata = metadata
         self.leaderEpoch = -1
 
-public class OffsetAndTimestamp:
+public struct OffsetAndTimestamp:
 
     """
     An offset paired with its timestamp. Returned by the ListOffsets
@@ -218,11 +193,13 @@ public class OffsetAndTimestamp:
         self.timestamp = timestamp
         self.leaderEpoch = -1
 
-public class ConsumerRecord:
+public struct ConsumerRecord:
 
     """
     A single record consumed from Kafka. Contains all record metadata
-    plus key and value as raw byte addresses with lengths.
+    plus key and value as String fields. Null keys and values are
+    represented as empty strings with serializedKeySize/serializedValueSize
+    set to -1 to distinguish from genuinely empty content.
     """
 
     public String topic
@@ -230,18 +207,52 @@ public class ConsumerRecord:
     public I64 offset
     public I64 timestamp
     public I64 timestampType
-    public I64 keyAddress
-    public I64 keyLength
-    public I64 valueAddress
-    public I64 valueLength
+    public String key
+    public String value
     public I64 headerCount
     public I64 headersAddress
     public I64 serializedKeySize
     public I64 serializedValueSize
 
+    public function ConsumerRecord( self, String topic, I64 partition, I64 offset, I64 timestamp, String key, String value, I64 serializedKeySize, I64 serializedValueSize ) -> Void:
+
+        """
+        Parameters:
+            topic (String):
+                The topic this record came from.
+            partition (I64):
+                The partition this record came from.
+            offset (I64):
+                The record's offset within the partition.
+            timestamp (I64):
+                Record timestamp in milliseconds.
+            key (String):
+                The record key (empty string if null key).
+            value (String):
+                The record value (empty string if null value).
+            serializedKeySize (I64):
+                Original key size in bytes (-1 for null).
+            serializedValueSize (I64):
+                Original value size in bytes (-1 for null).
+        """
+
+        self.topic = topic
+        self.partition = partition
+        self.offset = offset
+        self.timestamp = timestamp
+        self.timestampType = 0
+        self.key = key
+        self.value = value
+        self.headerCount = 0
+        self.headersAddress = 0
+        self.serializedKeySize = serializedKeySize
+        self.serializedValueSize = serializedValueSize
+
     public function ConsumerRecord( self, String topic, I64 partition, I64 offset ) -> Void:
 
         """
+        Construct a minimal record with only topic, partition, and offset.
+
         Parameters:
             topic (String):
                 The topic this record came from.
@@ -256,16 +267,14 @@ public class ConsumerRecord:
         self.offset = offset
         self.timestamp = -1
         self.timestampType = 0
-        self.keyAddress = 0
-        self.keyLength = -1
-        self.valueAddress = 0
-        self.valueLength = -1
+        self.key = ""
+        self.value = ""
         self.headerCount = 0
         self.headersAddress = 0
         self.serializedKeySize = -1
         self.serializedValueSize = -1
 
-public class RecordHeader:
+public struct RecordHeader:
 
     """
     A key-value header attached to a Kafka record. Keys are strings,
@@ -276,9 +285,27 @@ public class RecordHeader:
     public I64 valueAddress
     public I64 valueLength
 
+    public function RecordHeader( self, String headerKey, String headerValue ) -> Void:
+
+        """
+        Construct a record header from String key and value.
+
+        Parameters:
+            headerKey (String):
+                The header key name.
+            headerValue (String):
+                The header value as a string.
+        """
+
+        self.headerKey = headerKey
+        self.valueAddress = stringToPtr( headerValue )
+        self.valueLength = stringLen( headerValue )
+
     public function RecordHeader( self, String headerKey, I64 valueAddress, I64 valueLength ) -> Void:
 
         """
+        Construct a record header from raw byte address.
+
         Parameters:
             headerKey (String):
                 The header key name.
@@ -292,7 +319,7 @@ public class RecordHeader:
         self.valueAddress = valueAddress
         self.valueLength = valueLength
 
-public class RetryOptions:
+public struct RetryOptions:
 
     """
     Configuration for retry behavior on retriable errors. Controls
@@ -321,12 +348,12 @@ public class RetryOptions:
         self.retryBackoffMaxMs = retryBackoffMaxMs
 
 export {
-    TopicPartition,
     BrokerMetadata,
-    PartitionMetadata,
+    ConsumerRecord,
     OffsetAndMetadata,
     OffsetAndTimestamp,
-    ConsumerRecord,
+    PartitionMetadata,
     RecordHeader,
-    RetryOptions
+    RetryOptions,
+    TopicPartition
 }

@@ -1,0 +1,119 @@
+package testing
+
+from kafka.admin.types import NewTopic
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_CREATE_TOPICS
+from kafka.protocol.create-topics import CreateTopicsRequest
+from uranite.encoding.binary import readI32Be
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import readByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.address import parseIpv4
+from uranite.net.socket import socketRecv
+
+function main() -> I64:
+    puts( "=== raw create topics test ===" )
+
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
+
+    Boolean connected = connection.connect()
+    puts( "1. connected:", connected )
+    if not connected:
+        return 1
+
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "2. version ok:", versionOk )
+    if not versionOk:
+        return 1
+
+    connection.connectionState = STATE_READY
+
+    BinaryBuffer requestBody = new BinaryBuffer( 1024 )
+    NewTopic topicSpec = new NewTopic( "testing", 3, 1 )
+    CreateTopicsRequest createRequest = new CreateTopicsRequest( 0, 30000 )
+    createRequest.addTopic( topicSpec )
+    createRequest.encode( requestBody )
+    puts( "3. body size:", requestBody.position() )
+
+    I64 correlationId = connection.sendRequest( API_CREATE_TOPICS, 0, requestBody )
+    puts( "4. correlationId:", correlationId )
+
+    if correlationId < 0:
+        puts( "FAIL: sendRequest" )
+        return 1
+
+    puts( "5. raw recv 4 bytes for length..." )
+    I64 headerBuf = alloc( 4 )
+    I64 headerRead = 0
+    while headerRead < 4:
+        I64 bytesReceived = socketRecv( connection.socketFd, headerBuf + headerRead, 4 - headerRead, 0 )
+        puts( "   recv:", bytesReceived )
+        if bytesReceived <= 0:
+            puts( "FAIL: recv header, errno-like:", bytesReceived )
+            dealloc( headerBuf )
+            connection.destroy()
+            return 1
+        headerRead = headerRead + bytesReceived
+
+    I64 byte0 = readByteAt( headerBuf, 0 )
+    I64 byte1 = readByteAt( headerBuf, 1 )
+    I64 byte2 = readByteAt( headerBuf, 2 )
+    I64 byte3 = readByteAt( headerBuf, 3 )
+    puts( "6. header bytes:", byte0, byte1, byte2, byte3 )
+
+    I64 responseLength = readI32Be( headerBuf, 0 )
+    puts( "7. response length:", responseLength )
+
+    if responseLength <= 0 or responseLength > 104857600:
+        puts( "FAIL: bad length" )
+        dealloc( headerBuf )
+        connection.destroy()
+        return 1
+
+    I64 responseData = alloc( responseLength )
+    I64 totalRead = 0
+    while totalRead < responseLength:
+        I64 bytesReceived = socketRecv( connection.socketFd, responseData + totalRead, responseLength - totalRead, 0 )
+        if bytesReceived <= 0:
+            puts( "FAIL: recv body at offset", totalRead )
+            dealloc( responseData )
+            dealloc( headerBuf )
+            connection.destroy()
+            return 1
+        totalRead = totalRead + bytesReceived
+
+    puts( "8. received", totalRead, "bytes" )
+
+    I64 respCorrelationId = readI32Be( responseData, 0 )
+    puts( "9. correlation id:", respCorrelationId )
+
+    I64 topicCount = readI32Be( responseData, 4 )
+    puts( "10. topic count (should be array len):", topicCount )
+
+    I64 scanOffset = 8
+    I64 topicNameLength = 0
+    I64 topicNameLenHigh = readByteAt( responseData, scanOffset )
+    I64 topicNameLenLow = readByteAt( responseData, scanOffset + 1 )
+    topicNameLength = ( topicNameLenHigh << 8 ) | topicNameLenLow
+    puts( "11. topic name length:", topicNameLength )
+    scanOffset = scanOffset + 2
+
+    I64 charIndex = 0
+    while charIndex < topicNameLength and charIndex < 32:
+        I64 charByte = readByteAt( responseData, scanOffset + charIndex )
+        puts( "   char:", charByte )
+        charIndex = charIndex + 1
+
+    scanOffset = scanOffset + topicNameLength
+    I64 errorCodeHigh = readByteAt( responseData, scanOffset )
+    I64 errorCodeLow = readByteAt( responseData, scanOffset + 1 )
+    I64 errorCode = ( errorCodeHigh << 8 ) | errorCodeLow
+    puts( "12. error code:", errorCode )
+
+    dealloc( responseData )
+    dealloc( headerBuf )
+    connection.destroy()
+    puts( "done" )
+    return 0

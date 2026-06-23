@@ -1,11 +1,9 @@
 package testing
 
-from sasl.plain import PlainMechanism
+from kafka.sasl.plain import PlainMechanism
 from uranite.encoding.binary import readI8
-from uranite.testing.assertions import {
-    assertEqualI64, assertTrue, assertEqualStr
-}
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64, assertEqualStr, assertTrue
 
 public function main() -> I32:
     putsln( "=== Kafka SASL Plain Tests ===" )
@@ -32,7 +30,7 @@ public function main() -> I32:
     assertEqualI64( 18, authLength, "auth length = 18" )
     putsln( "auth length OK" )
 
-    Boolean receiveResult = mechanism.receive( 0, 0 )
+    Boolean receiveResult = mechanism.receiveRaw( 0, 0 )
     assertTrue( mechanism.isComplete(), "complete after receive" )
     putsln( "receive/isComplete OK" )
 

@@ -1,0 +1,48 @@
+package testing
+
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_METADATA
+from kafka.protocol.metadata import MetadataRequest
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.net.address import parseIpv4
+
+function main() -> I64:
+    puts( "=== metadata via receiveResponse ===" )
+
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
+
+    Boolean connected = connection.connect()
+    puts( "1. connected:", connected )
+    if not connected:
+        return 1
+
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "2. version ok:", versionOk )
+    if not versionOk:
+        return 1
+
+    connection.connectionState = STATE_READY
+
+    BinaryBuffer requestBody = new BinaryBuffer( 256 )
+    MetadataRequest metadataRequest = new MetadataRequest( 1 )
+    metadataRequest.encode( requestBody )
+    puts( "3. body size:", requestBody.position() )
+
+    I64 correlationId = connection.sendRequest( API_METADATA, 1, requestBody )
+    puts( "4. correlationId:", correlationId )
+
+    if correlationId < 0:
+        puts( "FAIL: sendRequest" )
+        return 1
+
+    ?BinaryBuffer responseBuffer = connection.receiveResponse()
+    if responseBuffer is None:
+        puts( "FAIL: receiveResponse" )
+        return 1
+
+    puts( "5. response ok, buffer limit:", responseBuffer.remaining() )
+    connection.destroy()
+    puts( "done" )
+    return 0

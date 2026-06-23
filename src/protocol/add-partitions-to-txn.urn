@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/add-partitions-to-txn.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/add-partitions-to-txn.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,15 +22,20 @@
 
 package kafka.protocol.add_partitions_to_txn
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
 public class AddPartitionsToTxnTopic:
 
@@ -276,7 +281,7 @@ public class AddPartitionsToTxnResponse:
             skipTaggedFields( buffer )
 
 export {
-    AddPartitionsToTxnTopic,
     AddPartitionsToTxnRequest,
-    AddPartitionsToTxnResponse
+    AddPartitionsToTxnResponse,
+    AddPartitionsToTxnTopic
 }

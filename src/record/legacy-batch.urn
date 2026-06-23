@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/record/legacy-batch.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/record/legacy-batch.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -28,11 +28,11 @@
 
 package kafka.record.legacybatch
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt
+from kafka.record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
 from uranite.encoding.binary import copyBytes
-from record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 LOG_OVERHEAD = 12
 

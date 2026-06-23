@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/types.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/types.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -24,11 +24,11 @@
 
 package kafka.protocol.types
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
-from uranite.memory.allocator import alloc, dealloc
 from uranite.encoding.binary import copyBytes
+from uranite.encoding.buffer import BinaryBuffer
 from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public function writeString( BinaryBuffer buffer, String value ) -> Void:
 
@@ -563,16 +563,26 @@ public function skipTaggedFields( BinaryBuffer buffer ) -> Void:
         fieldIndex = fieldIndex + 1
 
 export {
-    writeString, readString,
-    writeNullableString, readNullableString,
-    writeCompactString, readCompactString,
-    writeCompactNullableString, readCompactNullableString,
-    writeBytes, readBytes,
-    writeNullableBytes,
-    writeCompactBytes, readCompactBytes,
+    readArrayLength,
+    readBoolean,
+    readBytes,
+    readCompactArrayLength,
+    readCompactBytes,
+    readCompactNullableString,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeBoolean,
+    writeBytes,
+    writeCompactArrayLength,
+    writeCompactBytes,
     writeCompactNullableBytes,
-    writeBoolean, readBoolean,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+    writeCompactNullableString,
+    writeCompactString,
+    writeNullableBytes,
+    writeNullableString,
+    writeString,
+    writeTaggedFields
 }

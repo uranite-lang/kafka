@@ -1,0 +1,44 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
+from uranite.io.console import puts
+from uranite.net.address import parseIpv4
+
+
+function main() -> I64:
+
+    puts( "=== Client test ===" )
+
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
+    puts( "1. IP parsed:", brokerIpAddress )
+
+    puts( "2. creating KafkaClient..." )
+    KafkaClient client = new KafkaClient( "test-client" )
+    puts( "3. KafkaClient created" )
+
+    puts( "4. creating BrokerConnection..." )
+    BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test-client", SECURITY_PLAINTEXT )
+    puts( "5. BrokerConnection created" )
+
+    puts( "6. connecting..." )
+    Boolean connected = connection.connect()
+    puts( "7. connected:", connected )
+
+    if not connected:
+        puts( "connection failed" )
+        return 1
+
+    puts( "8. negotiating API versions..." )
+    Boolean versionOk = connection.negotiateApiVersions()
+    puts( "9. version negotiation:", versionOk )
+
+    puts( "10. bootstrapping..." )
+    Boolean bootstrapped = client.bootstrap( brokerIpAddress, 9092 )
+    puts( "11. bootstrapped:", bootstrapped )
+
+    puts( "12. closing..." )
+    client.close()
+    puts( "13. done" )
+
+    return 0

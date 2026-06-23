@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/metrics/kafka-metric.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/metrics/kafka-metric.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -21,9 +21,9 @@
 
 package kafka.metrics.kafkametric
 
-from metrics.metric-name import MetricName
-from metrics.metric-config import MetricConfig
-from metrics.measurable import Measurable
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
 
 public class KafkaMetric:
 

@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/__mod__.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/__mod__.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -20,26 +20,46 @@
 
 package kafka.consumer
 
-from consumer.subscription import {
-    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
-    TopicPartitionState, SubscriptionState
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.coordinator import {
+    ASSIGNMENT_RANGE,
+    ASSIGNMENT_ROUND_ROBIN,
+    COORDINATOR_FINDING,
+    COORDINATOR_NONE,
+    COORDINATOR_READY,
+    ConsumerCoordinator
 }
-from consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
-from consumer.coordinator import {
-    ConsumerCoordinator,
-    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
-    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from kafka.consumer.subscription import {
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    OFFSET_RESET_NONE,
+    SUBSCRIPTION_NONE,
+    SUBSCRIPTION_PARTITIONS,
+    SUBSCRIPTION_PATTERN,
+    SUBSCRIPTION_TOPICS,
+    SubscriptionState,
+    TopicPartitionState
 }
-from consumer.consumer import KafkaConsumer
 
 export {
-    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
-    TopicPartitionState, SubscriptionState,
-    ConsumerRecord, FetchedRecords, Fetcher,
+    ASSIGNMENT_RANGE,
+    ASSIGNMENT_ROUND_ROBIN,
+    COORDINATOR_FINDING,
+    COORDINATOR_NONE,
+    COORDINATOR_READY,
     ConsumerCoordinator,
-    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
-    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN,
-    KafkaConsumer
+    ConsumerRecord,
+    FetchedRecords,
+    Fetcher,
+    KafkaConsumer,
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    OFFSET_RESET_NONE,
+    SUBSCRIPTION_NONE,
+    SUBSCRIPTION_PARTITIONS,
+    SUBSCRIPTION_PATTERN,
+    SUBSCRIPTION_TOPICS,
+    SubscriptionState,
+    TopicPartitionState
 }

@@ -3,7 +3,7 @@ package:
     version: "0.1.0"
     description: "Full-parity Apache Kafka client library for Uranite"
     authors:
-        - "hxAri <hxari@proton.me>"
+    -   "hxAri <hxari@proton.me>"
     license: "GPL-3.0"
     type: "library"
     entry: "src/__mod__.urn"

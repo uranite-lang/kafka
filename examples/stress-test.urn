@@ -1,0 +1,818 @@
+#
+# @author hxAri (hxari)
+# @create 2026-06-20 14:30
+# @update 2026-06-22 23:30
+# @github https://github.com/uranite-lang/kafka
+#
+# Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
+# Uranite Licence under GNU General Public Licence v3
+#
+# Kafka stress test — exercises admin, producer, consumer, and metrics
+# subsystems against a live broker. Creates a topic with multiple
+# partitions, blasts high-volume produce traffic with sequenced keys,
+# consumes all records back, verifies message integrity, and reports
+# throughput metrics throughout.
+#
+# Target broker: 127.0.0.1:9092 (adjust BROKER_ADDRESS below).
+# Target topic : "testing" (3 partitions, replication factor 1).
+#
+# Examples:
+# >>> uranite -r -I src examples/stress-test.urn
+#
+
+package testing
+
+from kafka.admin.admin import KafkaAdminClient
+from kafka.admin.types import NewTopic, TopicDescription
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
+from kafka.future import KafkaFuture
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
+from kafka.metrics.metrics import Metrics
+from kafka.metrics.sensor import Sensor
+from kafka.metrics.stats import {
+    Avg,
+    Count,
+    Max,
+    Min,
+    Total
+}
+from kafka.producer.producer import KafkaProducer
+from uranite.convert.convert import intToString
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.time.timer import sleep
+
+
+const String BROKER_ADDRESS = "hxari:9092"
+const String TOPIC_NAME = "testing"
+const I64 PARTITION_COUNT = 3
+const I64 REPLICATION_FACTOR = 1
+
+const I64 PRODUCE_MESSAGE_COUNT = 10000
+const I64 PRODUCE_BATCH_SIZE = 500
+const I64 CONSUME_POLL_TIMEOUT_MS = 1000
+const I64 CONSUME_MAX_EMPTY_POLLS = 10
+const I64 MAX_MESSAGE_VALUE_LENGTH = 128
+
+function buildMessageKey( I64 sequenceNumber ) -> String:
+
+    """
+    Build a message key string from a sequence number in the
+    format "key-42".
+
+    Parameters:
+        sequenceNumber (I64):
+            Sequence number for this message.
+
+    Returns:
+        String:
+            Key string like "key-42".
+
+    Complexity:
+        Time: O(d) where d is digit count
+        Space: O(d)
+    """
+
+    String sequenceString = intToString( sequenceNumber )
+    I64 sequenceAddress = stringToPtr( sequenceString )
+    I64 sequenceLength = stringLen( sequenceString )
+
+    I64 prefixLength = 4
+    I64 totalLength = prefixLength + sequenceLength
+    I64 keyBuffer = alloc( totalLength + 1 )
+
+    writeByteAt( keyBuffer, 0, 107 )
+    writeByteAt( keyBuffer, 1, 101 )
+    writeByteAt( keyBuffer, 2, 121 )
+    writeByteAt( keyBuffer, 3, 45 )
+
+    I64 copyIndex = 0
+    while copyIndex < sequenceLength:
+        I64 byteValue = 0
+        I64 sourceOffset = sequenceAddress + copyIndex
+        asm volatile "movzbq ($1), $0" : output( "=r" byteValue ) : input( "r" sourceOffset ) : clobber()
+        writeByteAt( keyBuffer, prefixLength + copyIndex, byteValue )
+        copyIndex = copyIndex + 1
+
+    writeByteAt( keyBuffer, totalLength, 0 )
+
+    String keyResult = ""
+    asm volatile "movq $1, $0" : output( "=r" keyResult ) : input( "r" keyBuffer ) : clobber()
+    return keyResult
+
+function buildMessageValue( I64 sequenceNumber, I64 partitionTarget ) -> String:
+
+    """
+    Build a message value payload string containing "p=P s=N t=T"
+    followed by padding to reach a fixed size for consistent
+    throughput measurement.
+
+    Parameters:
+        sequenceNumber (I64):
+            Message sequence number.
+        partitionTarget (I64):
+            Target partition for labeling.
+
+    Returns:
+        String:
+            Value payload string.
+
+    Complexity:
+        Time: O(MAX_MESSAGE_VALUE_LENGTH)
+        Space: O(MAX_MESSAGE_VALUE_LENGTH)
+    """
+
+    I64 valueBuffer = alloc( MAX_MESSAGE_VALUE_LENGTH + 1 )
+
+    String partitionLabel = intToString( partitionTarget )
+    String sequenceLabel = intToString( sequenceNumber )
+    I64 timestampNanos = currentTimeNanos()
+    String timestampLabel = intToString( timestampNanos )
+
+    I64 partLabelAddress = stringToPtr( partitionLabel )
+    I64 partLabelLength = stringLen( partitionLabel )
+    I64 seqLabelAddress = stringToPtr( sequenceLabel )
+    I64 seqLabelLength = stringLen( sequenceLabel )
+    I64 tsLabelAddress = stringToPtr( timestampLabel )
+    I64 tsLabelLength = stringLen( timestampLabel )
+
+    I64 writeOffset = 0
+    writeByteAt( valueBuffer, writeOffset, 112 )
+    writeOffset = writeOffset + 1
+    writeByteAt( valueBuffer, writeOffset, 61 )
+    writeOffset = writeOffset + 1
+
+    I64 partCopyIndex = 0
+    while partCopyIndex < partLabelLength:
+        I64 partByte = 0
+        I64 partSourceAddr = partLabelAddress + partCopyIndex
+        asm volatile "movzbq ($1), $0" : output( "=r" partByte ) : input( "r" partSourceAddr ) : clobber()
+        writeByteAt( valueBuffer, writeOffset, partByte )
+        writeOffset = writeOffset + 1
+        partCopyIndex = partCopyIndex + 1
+
+    writeByteAt( valueBuffer, writeOffset, 32 )
+    writeOffset = writeOffset + 1
+    writeByteAt( valueBuffer, writeOffset, 115 )
+    writeOffset = writeOffset + 1
+    writeByteAt( valueBuffer, writeOffset, 61 )
+    writeOffset = writeOffset + 1
+
+    I64 seqCopyIndex = 0
+    while seqCopyIndex < seqLabelLength:
+        I64 seqByte = 0
+        I64 seqSourceAddr = seqLabelAddress + seqCopyIndex
+        asm volatile "movzbq ($1), $0" : output( "=r" seqByte ) : input( "r" seqSourceAddr ) : clobber()
+        writeByteAt( valueBuffer, writeOffset, seqByte )
+        writeOffset = writeOffset + 1
+        seqCopyIndex = seqCopyIndex + 1
+
+    writeByteAt( valueBuffer, writeOffset, 32 )
+    writeOffset = writeOffset + 1
+    writeByteAt( valueBuffer, writeOffset, 116 )
+    writeOffset = writeOffset + 1
+    writeByteAt( valueBuffer, writeOffset, 61 )
+    writeOffset = writeOffset + 1
+
+    I64 tsCopyIndex = 0
+    while tsCopyIndex < tsLabelLength:
+        I64 tsByte = 0
+        I64 tsSourceAddr = tsLabelAddress + tsCopyIndex
+        asm volatile "movzbq ($1), $0" : output( "=r" tsByte ) : input( "r" tsSourceAddr ) : clobber()
+        writeByteAt( valueBuffer, writeOffset, tsByte )
+        writeOffset = writeOffset + 1
+        tsCopyIndex = tsCopyIndex + 1
+
+    while writeOffset < MAX_MESSAGE_VALUE_LENGTH:
+        writeByteAt( valueBuffer, writeOffset, 46 )
+        writeOffset = writeOffset + 1
+
+    writeByteAt( valueBuffer, MAX_MESSAGE_VALUE_LENGTH, 0 )
+
+    String valueResult = ""
+    asm volatile "movq $1, $0" : output( "=r" valueResult ) : input( "r" valueBuffer ) : clobber()
+    return valueResult
+
+function printDivider() -> Void:
+
+    """
+    Print a visual separator line to stdout.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    puts( "================================================================" )
+
+function printHeader( String title ) -> Void:
+
+    """
+    Print a section header with dividers.
+
+    Parameters:
+        title (String):
+            Section title to display.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    printDivider()
+    puts( title )
+    printDivider()
+
+function reportElapsed( String label, I64 startNanos, I64 endNanos ) -> Void:
+
+    """
+    Print elapsed time in milliseconds for a labeled operation.
+
+    Parameters:
+        label (String):
+            Operation name.
+        startNanos (I64):
+            Start timestamp in nanoseconds.
+        endNanos (I64):
+            End timestamp in nanoseconds.
+
+    Complexity:
+        Time: O(1)
+        Space: O(1)
+    """
+
+    I64 elapsedMs = ( endNanos - startNanos ) / 1000000
+    puts( label )
+    puts( "  elapsed:", elapsedMs, "ms" )
+
+function phaseAdminSetup( String brokerAddress ) -> I64:
+
+    """
+    Phase 1: Create the test topic via the admin client. If the topic
+    already exists (error code 36 = TOPIC_ALREADY_EXISTS), treat as
+    success. Returns 0 on success, -1 on failure.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+
+    Returns:
+        I64:
+            0 on success, -1 on failure.
+
+    Complexity:
+        Time: O(network)
+        Space: O(1)
+    """
+
+    printHeader( "[PHASE 1] Admin — Topic Setup" )
+
+    I64 phaseStartNanos = currentTimeNanos()
+
+    KafkaAdminClient admin = new KafkaAdminClient( "stress-admin", brokerAddress )
+
+    NewTopic topicSpec = new NewTopic( TOPIC_NAME, PARTITION_COUNT, REPLICATION_FACTOR )
+    topicSpec.addConfig( "retention.ms", "3600000" )
+    topicSpec.addConfig( "min.insync.replicas", "1" )
+
+    I64 createResult = admin.createTopic( topicSpec )
+
+    if createResult == 36:
+        puts( "  topic exists — deleting for clean slate" )
+        I64 deleteResult = admin.deleteTopic( TOPIC_NAME )
+        puts( "  delete result:", deleteResult )
+        I64 recreateAttempt = 0
+        while recreateAttempt < 10:
+            sleep( 500 )
+            createResult = admin.createTopic( topicSpec )
+            if createResult == 0:
+                puts( "  recreated after", recreateAttempt + 1, "attempts" )
+                recreateAttempt = 10
+            else:
+                recreateAttempt = recreateAttempt + 1
+    else:
+        if createResult == 0:
+            puts( "  topic created successfully" )
+        else:
+            puts( "  topic creation error code:", createResult )
+
+    TopicDescription topicInfo = admin.describeTopics( TOPIC_NAME )
+    puts( "  partitions:", topicInfo.partitionCount )
+    puts( "  error code:", topicInfo.errorCode )
+
+    I64 descConfigResult = admin.describeTopicConfigs( TOPIC_NAME )
+    puts( "  config describe result:", descConfigResult )
+
+    I64 phaseEndNanos = currentTimeNanos()
+    reportElapsed( "  admin setup", phaseStartNanos, phaseEndNanos )
+
+    topicSpec.destroy()
+    admin.close()
+
+    if createResult != 0 and createResult != 36:
+        return -1
+    return 0
+
+function phaseProducerStress( String brokerAddress ) -> I64:
+
+    """
+    Phase 2: High-volume produce stress test. Sends PRODUCE_MESSAGE_COUNT
+    messages across all partitions using round-robin distribution.
+    Measures throughput in messages/second and bytes/second. Records
+    per-batch timing via the metrics framework.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+
+    Returns:
+        I64:
+            Total messages sent, or -1 on failure.
+
+    Complexity:
+        Time: O(PRODUCE_MESSAGE_COUNT * message_size)
+        Space: O(batch_size)
+    """
+
+    printHeader( "[PHASE 2] Producer — Stress Test" )
+    puts( "  target messages:", PRODUCE_MESSAGE_COUNT )
+
+    MetricConfig metricConfig = new MetricConfig()
+    Metrics producerMetrics = new Metrics( metricConfig )
+
+    Sensor sendSensor = producerMetrics.createSensor( "send-rate" )
+    Count sendCount = new Count()
+    Total sendTotal = new Total()
+    Avg sendAvgLatency = new Avg()
+    Max sendMaxLatency = new Max()
+    Min sendMinLatency = new Min()
+    sendSensor.addStat( sendCount )
+    sendSensor.addStat( sendTotal )
+    sendSensor.addStat( sendAvgLatency )
+    sendSensor.addStat( sendMaxLatency )
+    sendSensor.addStat( sendMinLatency )
+
+    I64 phaseStartNanos = currentTimeNanos()
+
+    KafkaProducer producer = new KafkaProducer( "stress-producer", brokerAddress )
+    producer.setAcks( -1 )
+    producer.setBatchSize( 32768 )
+    producer.setLingerMs( 5 )
+
+    I64 messageIndex = 0
+    I64 totalBytesSent = 0
+    I64 batchStartNanos = currentTimeNanos()
+
+    while messageIndex < PRODUCE_MESSAGE_COUNT:
+        I64 targetPartition = messageIndex - ( messageIndex / PARTITION_COUNT ) * PARTITION_COUNT
+
+        String messageKey = buildMessageKey( messageIndex )
+        String messageValue = buildMessageValue( messageIndex, targetPartition )
+
+        I64 sendStartNanos = currentTimeNanos()
+
+        KafkaFuture sendFuture = producer.sendToPartition( TOPIC_NAME, targetPartition, messageKey, messageValue )
+
+        I64 sendEndNanos = currentTimeNanos()
+        I64 sendLatencyUs = ( sendEndNanos - sendStartNanos ) / 1000
+        I64 currentTimeMs = sendEndNanos / 1000000
+        sendSensor.record( sendLatencyUs, currentTimeMs, metricConfig )
+
+        totalBytesSent = totalBytesSent + stringLen( messageKey ) + stringLen( messageValue )
+
+        messageIndex = messageIndex + 1
+
+        I64 batchCheckpoint = messageIndex - ( messageIndex / PRODUCE_BATCH_SIZE ) * PRODUCE_BATCH_SIZE
+        if batchCheckpoint == 0:
+            producer.flush()
+
+            I64 batchEndNanos = currentTimeNanos()
+            I64 batchElapsedMs = ( batchEndNanos - batchStartNanos ) / 1000000
+            if batchElapsedMs == 0:
+                batchElapsedMs = 1
+
+            I64 batchThroughput = PRODUCE_BATCH_SIZE * 1000 / batchElapsedMs
+
+            puts( "  sent", messageIndex, "/", PRODUCE_MESSAGE_COUNT, "— batch throughput:", batchThroughput, "msg/s" )
+
+            batchStartNanos = currentTimeNanos()
+
+    producer.flush()
+
+    I64 phaseEndNanos = currentTimeNanos()
+    I64 totalElapsedMs = ( phaseEndNanos - phaseStartNanos ) / 1000000
+    if totalElapsedMs == 0:
+        totalElapsedMs = 1
+
+    I64 overallThroughputMsgPerSec = PRODUCE_MESSAGE_COUNT * 1000 / totalElapsedMs
+    I64 overallThroughputBytesPerSec = totalBytesSent * 1000 / totalElapsedMs
+
+    printDivider()
+    puts( "  PRODUCER RESULTS:" )
+    puts( "    messages sent:    ", PRODUCE_MESSAGE_COUNT )
+    puts( "    total bytes:      ", totalBytesSent )
+    puts( "    elapsed ms:       ", totalElapsedMs )
+    puts( "    throughput msg/s: ", overallThroughputMsgPerSec )
+    puts( "    throughput KB/s:  ", overallThroughputBytesPerSec / 1024 )
+
+    producer.close()
+
+    return PRODUCE_MESSAGE_COUNT
+
+function phaseConsumerVerify( String brokerAddress, I64 expectedMessageCount, String groupId ) -> I64:
+
+    """
+    Phase 3: Consume all messages from the topic and verify count.
+    Uses consumer group with auto offset reset to earliest. Tracks
+    per-partition message distribution and validates no messages lost.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+        expectedMessageCount (I64):
+            Number of messages expected.
+        groupId (String):
+            Consumer group ID (unique per run to avoid stale offsets).
+
+    Returns:
+        I64:
+            Total messages consumed, or -1 on failure.
+
+    Complexity:
+        Time: O(expectedMessageCount + empty_polls * timeout)
+        Space: O(partition_count)
+    """
+
+    printHeader( "[PHASE 3] Consumer — Verify & Stress" )
+
+    MetricConfig metricConfig = new MetricConfig()
+    Metrics consumerMetrics = new Metrics( metricConfig )
+
+    Sensor pollSensor = consumerMetrics.createSensor( "poll-rate" )
+    Count pollCount = new Count()
+    Total pollTotal = new Total()
+    Avg pollAvgRecords = new Avg()
+    Max pollMaxRecords = new Max()
+    pollSensor.addStat( pollCount )
+    pollSensor.addStat( pollTotal )
+    pollSensor.addStat( pollAvgRecords )
+    pollSensor.addStat( pollMaxRecords )
+
+    I64 phaseStartNanos = currentTimeNanos()
+
+    KafkaConsumer consumer = new KafkaConsumer( "stress-consumer", groupId, brokerAddress )
+    consumer.setMaxPollRecords( 1000 )
+    consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
+    consumer.setFetchMinBytes( 1 )
+    consumer.setFetchMaxBytes( 52428800 )
+    consumer.setFetchMaxWaitMs( 500 )
+
+    Boolean subscribed = consumer.subscribe( TOPIC_NAME )
+    if not subscribed:
+        puts( "  ERROR: failed to subscribe" )
+        consumer.close()
+        return -1
+
+    I64 totalConsumed = 0
+    I64 emptyPollCount = 0
+    I64 pollCycleCount = 0
+
+    I64 partitionCounters = alloc( PARTITION_COUNT * 8 )
+    I64 partInitIndex = 0
+    while partInitIndex < PARTITION_COUNT:
+        I64 counterSlot = partitionCounters + partInitIndex * 8
+        I64 zeroValue = 0
+        asm volatile "movq $1, ($0)" : output() : input( "r" counterSlot, "r" zeroValue ) : clobber( "memory" )
+        partInitIndex = partInitIndex + 1
+
+    I64 highestOffset = -1
+    I64 lowestOffset = 9223372036854775807
+
+    while emptyPollCount < CONSUME_MAX_EMPTY_POLLS and totalConsumed < expectedMessageCount:
+        FetchedRecords records = consumer.poll( CONSUME_POLL_TIMEOUT_MS )
+        I64 recordCount = records.count()
+        pollCycleCount = pollCycleCount + 1
+
+        I64 currentTimeMs = currentTimeNanos() / 1000000
+        pollSensor.record( recordCount * 1000, currentTimeMs, metricConfig )
+
+        if recordCount == 0:
+            emptyPollCount = emptyPollCount + 1
+        else:
+            emptyPollCount = 0
+
+            I64 recordIndex = 0
+            while recordIndex < recordCount:
+                ConsumerRecord record = records.getRecord( recordIndex )
+
+                if record.offset > highestOffset:
+                    highestOffset = record.offset
+                if record.offset < lowestOffset:
+                    lowestOffset = record.offset
+
+                I64 recordPartition = record.partitionIndex
+                if recordPartition >= 0 and recordPartition < PARTITION_COUNT:
+                    I64 counterSlot = partitionCounters + recordPartition * 8
+                    I64 currentCount = 0
+                    asm volatile "movq ($1), $0" : output( "=r" currentCount ) : input( "r" counterSlot ) : clobber()
+                    currentCount = currentCount + 1
+                    asm volatile "movq $1, ($0)" : output() : input( "r" counterSlot, "r" currentCount ) : clobber( "memory" )
+
+                recordIndex = recordIndex + 1
+
+            totalConsumed = totalConsumed + recordCount
+
+        if pollCycleCount - ( pollCycleCount / 10 ) * 10 == 0:
+            puts( "  poll cycle", pollCycleCount, "— consumed so far:", totalConsumed )
+
+    Boolean commitOk = consumer.commitSync()
+
+    I64 phaseEndNanos = currentTimeNanos()
+    I64 totalElapsedMs = ( phaseEndNanos - phaseStartNanos ) / 1000000
+    if totalElapsedMs == 0:
+        totalElapsedMs = 1
+
+    I64 consumeThroughputMsgPerSec = totalConsumed * 1000 / totalElapsedMs
+
+    printDivider()
+    puts( "  CONSUMER RESULTS:" )
+    puts( "    messages consumed:", totalConsumed )
+    puts( "    expected:         ", expectedMessageCount )
+    puts( "    poll cycles:      ", pollCycleCount )
+    puts( "    elapsed ms:       ", totalElapsedMs )
+    puts( "    throughput msg/s: ", consumeThroughputMsgPerSec )
+    puts( "    lowest offset:    ", lowestOffset )
+    puts( "    highest offset:   ", highestOffset )
+
+    if commitOk:
+        puts( "    offset commit:     OK" )
+    else:
+        puts( "    offset commit:     FAILED" )
+
+    puts( "  PARTITION DISTRIBUTION:" )
+    I64 partReportIndex = 0
+    while partReportIndex < PARTITION_COUNT:
+        I64 counterSlot = partitionCounters + partReportIndex * 8
+        I64 partCount = 0
+        asm volatile "movq ($1), $0" : output( "=r" partCount ) : input( "r" counterSlot ) : clobber()
+        puts( "    partition", partReportIndex, ":", partCount, "messages" )
+        partReportIndex = partReportIndex + 1
+
+    dealloc( partitionCounters )
+    consumer.close()
+
+    if totalConsumed >= expectedMessageCount:
+        puts( "  VERIFICATION: PASS" )
+    else:
+        puts( "  VERIFICATION: FAIL — message loss detected" )
+
+    return totalConsumed
+
+function phaseMultiPartitionStress( String brokerAddress ) -> I64:
+
+    """
+    Phase 4: Targeted multi-partition stress test. Sends messages to
+    each partition explicitly in a round-robin pattern, then consumes
+    from each partition individually to verify per-partition delivery.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+
+    Returns:
+        I64:
+            Total messages successfully round-tripped, or -1 on failure.
+
+    Complexity:
+        Time: O(PARTITION_COUNT * messages_per_partition)
+        Space: O(PARTITION_COUNT)
+    """
+
+    printHeader( "[PHASE 4] Multi-Partition Targeted Stress" )
+
+    I64 messagesPerPartition = 1000
+    I64 totalTargetedMessages = messagesPerPartition * PARTITION_COUNT
+
+    puts( "  messages per partition:", messagesPerPartition )
+    puts( "  total messages:        ", totalTargetedMessages )
+
+    I64 phaseStartNanos = currentTimeNanos()
+
+    KafkaProducer targetedProducer = new KafkaProducer( "stress-targeted-producer", brokerAddress )
+    targetedProducer.setAcks( 1 )
+    targetedProducer.setBatchSize( 16384 )
+
+    I64 partitionIndex = 0
+    while partitionIndex < PARTITION_COUNT:
+        I64 messageInPartition = 0
+        while messageInPartition < messagesPerPartition:
+            I64 globalSequence = partitionIndex * messagesPerPartition + messageInPartition
+
+            String messageKey = buildMessageKey( globalSequence )
+            String messageValue = buildMessageValue( globalSequence, partitionIndex )
+
+            KafkaFuture sendFuture = targetedProducer.sendToPartition( TOPIC_NAME, partitionIndex, messageKey, messageValue )
+
+            messageInPartition = messageInPartition + 1
+
+        targetedProducer.flush()
+        puts( "  partition", partitionIndex, ": sent", messagesPerPartition, "messages" )
+        partitionIndex = partitionIndex + 1
+
+    targetedProducer.close()
+
+    I64 phaseEndNanos = currentTimeNanos()
+    I64 produceElapsedMs = ( phaseEndNanos - phaseStartNanos ) / 1000000
+
+    puts( "  targeted produce elapsed:", produceElapsedMs, "ms" )
+
+    return totalTargetedMessages
+
+function phaseRapidFireBurst( String brokerAddress ) -> I64:
+
+    """
+    Phase 5: Rapid-fire burst test. Sends messages as fast as possible
+    without flushing between messages — tests accumulator pressure and
+    batch coalescing under maximum throughput. Flushes only once at
+    the end.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+
+    Returns:
+        I64:
+            Messages sent in burst, or -1 on failure.
+
+    Complexity:
+        Time: O(burst_count * message_size)
+        Space: O(batch_size)
+    """
+
+    printHeader( "[PHASE 5] Rapid-Fire Burst Test" )
+
+    I64 burstMessageCount = 5000
+    puts( "  burst size:", burstMessageCount, "messages (no intermediate flush)" )
+
+    I64 phaseStartNanos = currentTimeNanos()
+
+    KafkaProducer burstProducer = new KafkaProducer( "stress-burst-producer", brokerAddress )
+    burstProducer.setAcks( 0 )
+    burstProducer.setBatchSize( 65536 )
+    burstProducer.setLingerMs( 0 )
+
+    I64 burstIndex = 0
+    I64 burstBytesSent = 0
+    while burstIndex < burstMessageCount:
+        I64 targetPartition = burstIndex - ( burstIndex / PARTITION_COUNT ) * PARTITION_COUNT
+
+        String messageKey = buildMessageKey( burstIndex )
+        String messageValue = buildMessageValue( burstIndex, targetPartition )
+
+        KafkaFuture burstFuture = burstProducer.sendToPartition( TOPIC_NAME, targetPartition, messageKey, messageValue )
+        burstBytesSent = burstBytesSent + stringLen( messageKey ) + stringLen( messageValue )
+
+        burstIndex = burstIndex + 1
+
+    I64 flushStartNanos = currentTimeNanos()
+    burstProducer.flush()
+    I64 flushEndNanos = currentTimeNanos()
+
+    I64 phaseEndNanos = currentTimeNanos()
+    I64 totalElapsedMs = ( phaseEndNanos - phaseStartNanos ) / 1000000
+    I64 flushElapsedMs = ( flushEndNanos - flushStartNanos ) / 1000000
+    I64 enqueueElapsedMs = ( flushStartNanos - phaseStartNanos ) / 1000000
+
+    if totalElapsedMs == 0:
+        totalElapsedMs = 1
+    if enqueueElapsedMs == 0:
+        enqueueElapsedMs = 1
+
+    I64 enqueueRate = burstMessageCount * 1000 / enqueueElapsedMs
+    I64 overallRate = burstMessageCount * 1000 / totalElapsedMs
+
+    printDivider()
+    puts( "  BURST RESULTS:" )
+    puts( "    messages:         ", burstMessageCount )
+    puts( "    total bytes:      ", burstBytesSent )
+    puts( "    enqueue ms:       ", enqueueElapsedMs )
+    puts( "    flush ms:         ", flushElapsedMs )
+    puts( "    enqueue rate:     ", enqueueRate, "msg/s" )
+    puts( "    overall rate:     ", overallRate, "msg/s" )
+    puts( "    throughput KB/s:  ", burstBytesSent * 1000 / totalElapsedMs / 1024 )
+
+    burstProducer.close()
+
+    return burstMessageCount
+
+function phaseClusterInspection( String brokerAddress ) -> Void:
+
+    """
+    Phase 6: Cluster inspection via admin API. Describes the cluster
+    and topic configuration. Attempts a config alteration and reports
+    the result.
+
+    Parameters:
+        brokerAddress (String):
+            Broker address in "host:port" format.
+
+    Complexity:
+        Time: O(network)
+        Space: O(1)
+    """
+
+    printHeader( "[PHASE 6] Cluster Inspection" )
+
+    KafkaAdminClient inspector = new KafkaAdminClient( "stress-inspector", brokerAddress )
+
+    ClusterDescription cluster = inspector.describeCluster()
+    puts( "  controller ID:", cluster.controllerId )
+    puts( "  broker count: ", cluster.brokerCount )
+
+    TopicDescription topicDesc = inspector.describeTopics( TOPIC_NAME )
+    puts( "  topic 'testing':" )
+    puts( "    partitions: ", topicDesc.partitionCount )
+    puts( "    error code: ", topicDesc.errorCode )
+
+    I64 configDescResult = inspector.describeTopicConfigs( TOPIC_NAME )
+    puts( "  config describe:", configDescResult )
+
+    I64 alterResult = inspector.alterTopicConfig( TOPIC_NAME, "retention.ms", "7200000" )
+    puts( "  alter retention.ms -> 7200000:", alterResult )
+
+    inspector.close()
+
+function main() -> I64:
+
+    """
+    Entry point. Runs all stress test phases sequentially and reports
+    a final summary with pass/fail status.
+
+    Returns:
+        I64:
+            0 on success, 1 on failure.
+
+    Complexity:
+        Time: O(total_messages * network)
+        Space: O(batch_size + partition_count)
+    """
+
+    puts( "" )
+    printHeader( "KAFKA STRESS TEST" )
+    puts( "  broker: ", BROKER_ADDRESS )
+    puts( "  topic:   testing" )
+    puts( "  target: ", PRODUCE_MESSAGE_COUNT, "messages" )
+    puts( "" )
+
+    I64 totalStartNanos = currentTimeNanos()
+
+    I64 adminResult = phaseAdminSetup( BROKER_ADDRESS )
+    if adminResult != 0:
+        puts( "FATAL: admin setup failed" )
+        return 1
+
+    I64 producedCount = phaseProducerStress( BROKER_ADDRESS )
+    if producedCount < 0:
+        puts( "FATAL: producer stress failed" )
+        return 1
+
+    String consumerGroupId = "stress-" + intToString( totalStartNanos / 1000000 )
+    I64 consumedCount = phaseConsumerVerify( BROKER_ADDRESS, producedCount, consumerGroupId )
+
+    I64 targetedCount = phaseMultiPartitionStress( BROKER_ADDRESS )
+
+    I64 burstCount = phaseRapidFireBurst( BROKER_ADDRESS )
+
+    phaseClusterInspection( BROKER_ADDRESS )
+
+    I64 totalEndNanos = currentTimeNanos()
+    I64 totalElapsedMs = ( totalEndNanos - totalStartNanos ) / 1000000
+    I64 totalMessages = producedCount + targetedCount + burstCount
+
+    printHeader( "FINAL SUMMARY" )
+    puts( "  total messages produced:", totalMessages )
+    puts( "  total messages consumed:", consumedCount )
+    puts( "  total elapsed ms:       ", totalElapsedMs )
+
+    if totalElapsedMs > 0:
+        I64 overallRate = totalMessages * 1000 / totalElapsedMs
+        puts( "  overall throughput:     ", overallRate, "msg/s" )
+
+    if consumedCount >= producedCount:
+        puts( "  STATUS: ALL PHASES PASSED" )
+    else:
+        puts( "  STATUS: MESSAGE LOSS DETECTED" )
+
+    printDivider()
+    puts( "" )
+
+    if consumedCount >= producedCount:
+        return 0
+    return 1

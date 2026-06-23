@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/future.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/future.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -30,8 +30,8 @@
 
 package kafka.future
 
-from uranite.os.sync.spinlock import Spinlock
 from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
 
 const I64 STATE_PENDING = 0
 const I64 STATE_SUCCEEDED = 1
@@ -298,6 +298,8 @@ public class KafkaFuture:
             self.callbacksAddress = 0
 
 export {
-    STATE_PENDING, STATE_SUCCEEDED, STATE_FAILED,
-    KafkaFuture
+    KafkaFuture,
+    STATE_FAILED,
+    STATE_PENDING,
+    STATE_SUCCEEDED
 }

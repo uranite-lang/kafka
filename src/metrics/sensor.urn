@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/metrics/sensor.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/metrics/sensor.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -23,11 +23,11 @@
 
 package kafka.metrics.sensor
 
+from kafka.metrics.kafka-metric import KafkaMetric
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.stat import Stat
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from metrics.metric-config import MetricConfig
-from metrics.stat import Stat
-from metrics.kafka-metric import KafkaMetric
 
 const I64 MAX_STATS = 32
 const I64 MAX_METRICS = 32

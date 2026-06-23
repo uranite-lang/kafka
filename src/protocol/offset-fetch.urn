@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/offset-fetch.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/offset-fetch.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -21,18 +21,25 @@
 
 package kafka.protocol.offset_fetch
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from protocol.types import {
-    writeString, readString, readNullableString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString, readCompactNullableString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactNullableString,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
-public class OffsetFetchPartition:
+public struct OffsetFetchPartition:
 
     """
     Per-partition entry in an OffsetFetch request specifying which
@@ -215,7 +222,7 @@ public class OffsetFetchRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class OffsetFetchPartitionResponse:
+public struct OffsetFetchPartitionResponse:
 
     """
     Per-partition response from an OffsetFetch request. Contains the
@@ -235,6 +242,46 @@ public class OffsetFetchPartitionResponse:
         self.metadata = None
         self.errorCode = 0
 
+public class OffsetFetchTopicResponse:
+
+    """
+    Per-topic grouping of partition responses from an OffsetFetch request.
+    """
+
+    public String topicName
+    public I64 partitionCount
+    public I64 partitionsAddress
+
+    public function OffsetFetchTopicResponse( self ) -> Void:
+        self.topicName = ""
+        self.partitionCount = 0
+        self.partitionsAddress = 0
+
+    public function getPartitionResponse( self, I64 partitionIndex ) -> OffsetFetchPartitionResponse:
+
+        """
+        Retrieve a partition response by index.
+
+        Parameters:
+            partitionIndex (I64):
+                Zero-based index.
+
+        Returns:
+            OffsetFetchPartitionResponse:
+                Partition response at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.partitionsAddress + partitionIndex * 8
+        I64 respPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" respPtr ) : input( "r" slot ) : clobber()
+        ?OffsetFetchPartitionResponse response = None
+        asm volatile "movq $1, $0" : output( "=r" response ) : input( "r" respPtr ) : clobber()
+        return response
+
 public class OffsetFetchResponse:
 
     """
@@ -252,6 +299,31 @@ public class OffsetFetchResponse:
         self.errorCode = 0
         self.topicCount = 0
         self.topicsAddress = 0
+
+    public function getTopicResponse( self, I64 topicIndex ) -> OffsetFetchTopicResponse:
+
+        """
+        Retrieve a topic response by index.
+
+        Parameters:
+            topicIndex (I64):
+                Zero-based index.
+
+        Returns:
+            OffsetFetchTopicResponse:
+                Topic response at the given index.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        I64 slot = self.topicsAddress + topicIndex * 8
+        I64 respPtr = 0
+        asm volatile "movq ($1), $0" : output( "=r" respPtr ) : input( "r" slot ) : clobber()
+        ?OffsetFetchTopicResponse response = None
+        asm volatile "movq $1, $0" : output( "=r" response ) : input( "r" respPtr ) : clobber()
+        return response
 
     public function decode( self, BinaryBuffer buffer, I64 apiVersion ) -> Void:
 
@@ -302,29 +374,45 @@ public class OffsetFetchResponse:
             if partArrayLength < 0:
                 partArrayLength = 0
 
+            I64 partResponsesAddress = 0
+            if partArrayLength > 0:
+                partResponsesAddress = alloc( partArrayLength * 8 )
+
             I64 partIndex = 0
             while partIndex < partArrayLength:
-                I64 partitionIndex = buffer.getI32()
-                I64 committedOffset = buffer.getI64()
+                OffsetFetchPartitionResponse partResponse = new OffsetFetchPartitionResponse()
+                partResponse.partitionIndex = buffer.getI32()
+                partResponse.committedOffset = buffer.getI64()
 
-                I64 committedLeaderEpoch = -1
                 if apiVersion >= 5:
-                    committedLeaderEpoch = buffer.getI32()
+                    partResponse.committedLeaderEpoch = buffer.getI32()
 
-                ?String metadata = None
                 if flexible:
-                    metadata = readCompactNullableString( buffer )
+                    partResponse.metadata = readCompactNullableString( buffer )
                 else:
-                    metadata = readNullableString( buffer )
+                    partResponse.metadata = readNullableString( buffer )
 
-                I64 errorCode = buffer.getI16()
+                partResponse.errorCode = buffer.getI16()
 
                 if flexible:
                     skipTaggedFields( buffer )
+
+                I64 partRespPtr = addressof partResponse
+                I64 partSlot = partResponsesAddress + partIndex * 8
+                asm volatile "movq $1, ($0)" : output() : input( "r" partSlot, "r" partRespPtr ) : clobber( "memory" )
                 partIndex = partIndex + 1
 
             if flexible:
                 skipTaggedFields( buffer )
+
+            OffsetFetchTopicResponse topicResponse = new OffsetFetchTopicResponse()
+            topicResponse.topicName = topicName
+            topicResponse.partitionCount = partArrayLength
+            topicResponse.partitionsAddress = partResponsesAddress
+
+            I64 topicRespPtr = addressof topicResponse
+            I64 topicSlot = self.topicsAddress + topicIndex * 8
+            asm volatile "movq $1, ($0)" : output() : input( "r" topicSlot, "r" topicRespPtr ) : clobber( "memory" )
             topicIndex = topicIndex + 1
 
         if apiVersion >= 2:
@@ -343,8 +431,9 @@ public class OffsetFetchResponse:
 
 export {
     OffsetFetchPartition,
-    OffsetFetchTopic,
-    OffsetFetchRequest,
     OffsetFetchPartitionResponse,
-    OffsetFetchResponse
+    OffsetFetchRequest,
+    OffsetFetchResponse,
+    OffsetFetchTopic,
+    OffsetFetchTopicResponse
 }

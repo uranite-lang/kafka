@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/leader-epoch-offset.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/leader-epoch-offset.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,17 +22,22 @@
 
 package kafka.protocol.offsetforleaderepoch
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeCompactString, readCompactString,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
-public class EpochPartition:
+public struct EpochPartition:
 
     """
     A partition with its current and leader epoch for the request.
@@ -279,7 +284,7 @@ public class OffsetForLeaderEpochRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class EpochEndOffset:
+public struct EpochEndOffset:
 
     """
     Per-partition result from OffsetForLeaderEpoch response.
@@ -423,9 +428,9 @@ public class OffsetForLeaderEpochResponse:
             self.topicResultsAddress = 0
 
 export {
+    EpochEndOffset,
     EpochPartition,
     EpochTopic,
     OffsetForLeaderEpochRequest,
-    EpochEndOffset,
     OffsetForLeaderEpochResponse
 }

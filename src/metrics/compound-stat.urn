@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/metrics/compound-stat.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/metrics/compound-stat.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,13 +22,13 @@
 
 package kafka.metrics.compoundstat
 
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-name import MetricName
 from uranite.memory.allocator import alloc, dealloc
-from metrics.metric-name import MetricName
-from metrics.measurable import Measurable
 
 const I64 MAX_NAMED_MEASURABLES = 16
 
-public class NamedMeasurable:
+public struct NamedMeasurable:
 
     """
     Pairs a MetricName with a Measurable for compound stat registration.
@@ -89,6 +89,6 @@ public interface CompoundStat:
         """
 
 export {
-    NamedMeasurable,
-    CompoundStat
+    CompoundStat,
+    NamedMeasurable
 }

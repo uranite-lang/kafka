@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/__mod__.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/__mod__.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -28,116 +28,169 @@
 
 package kafka
 
+from kafka.admin.admin import KafkaAdminClient
+from kafka.admin.types import ClusterDescription, ConfigEntry, NewTopic, TopicDescription
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import {
+    BrokerConnection,
+    SECURITY_PLAINTEXT,
+    SECURITY_SASL_PLAINTEXT,
+    SECURITY_SASL_SSL,
+    SECURITY_SSL
+}
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.coordinator import ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN, ConsumerCoordinator
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from kafka.consumer.subscription import {
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    OFFSET_RESET_NONE,
+    SubscriptionState,
+    TopicPartitionState
+}
+from kafka.errors import BrokerResponseError, KafkaError, errorForCode
+from kafka.future import KafkaFuture
+from kafka.metrics.kafka-metric import KafkaMetric
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
+from kafka.metrics.metrics import Metrics
+from kafka.metrics.quota import Quota
+from kafka.metrics.reporter import DictReporter, MetricsReporter
+from kafka.metrics.sensor import Sensor
+from kafka.metrics.stat import Stat
+from kafka.metrics.stats import {
+    Avg,
+    Count,
+    Max,
+    Min,
+    Rate,
+    Total
+}
+from kafka.producer.accumulator import RecordAccumulator
+from kafka.producer.partitioner import DefaultPartitioner, Partitioner, RoundRobinPartitioner
+from kafka.producer.producer import KafkaProducer
+from kafka.producer.sender import Sender
+from kafka.producer.transaction-manager import {
+    TXN_ABORTING,
+    TXN_COMMITTING,
+    TXN_FATAL_ERROR,
+    TXN_IN_TRANSACTION,
+    TXN_READY,
+    TXN_UNINITIALIZED,
+    TransactionManager
+}
+from kafka.record.batch import RecordBatch, RecordBatchBuilder
+from kafka.record.legacy-batch import LegacyRecordBatch
+from kafka.record.legacy-record import LegacyRecord
+from kafka.record.memory-records import MemoryRecords
+from kafka.record.record import KafkaRecord, KafkaRecordHeader
+from kafka.sasl.gssapi import GssapiMechanism
+from kafka.sasl.mechanism import SaslMechanism
+from kafka.sasl.msk import MskIamMechanism
+from kafka.sasl.oauth import OAuthBearerMechanism
+from kafka.sasl.plain import PlainMechanism
+from kafka.sasl.scram import ScramMechanism
+from kafka.structs import {
+    BrokerMetadata,
+    OffsetAndMetadata,
+    OffsetAndTimestamp,
+    PartitionMetadata,
+    TopicPartition
+}
 # Core types and errors
-from structs import TopicPartition, BrokerMetadata, PartitionMetadata, OffsetAndMetadata, OffsetAndTimestamp
-from errors import KafkaError, BrokerResponseError, errorForCode
-from future import KafkaFuture
 
 # Cluster metadata
-from cluster import ClusterMetadata
 
 # Connection and client
-from client import KafkaClient
-from connection import {
-    BrokerConnection,
-    SECURITY_PLAINTEXT, SECURITY_SSL, SECURITY_SASL_PLAINTEXT, SECURITY_SASL_SSL
-}
 
 # Producer
-from producer.producer import KafkaProducer
-from producer.partitioner import Partitioner, DefaultPartitioner, RoundRobinPartitioner
-from producer.accumulator import RecordAccumulator
-from producer.sender import Sender
-from producer.transaction-manager import {
-    TransactionManager,
-    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
-    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR
-}
 
 # Consumer
-from consumer.consumer import KafkaConsumer
-from consumer.subscription import {
-    SubscriptionState, TopicPartitionState,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE
-}
-from consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
-from consumer.coordinator import {
-    ConsumerCoordinator,
-    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN
-}
 
 # Admin
-from admin.admin import KafkaAdminClient
-from admin.types import NewTopic, TopicDescription, ConfigEntry, ClusterDescription
 
 # Metrics
-from metrics.metrics import Metrics
-from metrics.sensor import Sensor
-from metrics.kafka-metric import KafkaMetric
-from metrics.metric-name import MetricName
-from metrics.metric-config import MetricConfig
-from metrics.measurable import Measurable
-from metrics.stat import Stat
-from metrics.quota import Quota
-from metrics.reporter import MetricsReporter, DictReporter
-from metrics.stats import Avg, Count, Max, Min, Total, Rate
 
 # Record layer
-from record.record import KafkaRecord, KafkaRecordHeader
-from record.batch import RecordBatch, RecordBatchBuilder
-from record.legacy-record import LegacyRecord
-from record.legacy-batch import LegacyRecordBatch
-from record.memory-records import MemoryRecords
 
 # SASL
-from sasl.mechanism import SaslMechanism
-from sasl.plain import PlainMechanism
-from sasl.scram import ScramMechanism
-from sasl.oauth import OAuthBearerMechanism
-from sasl.gssapi import GssapiMechanism
-from sasl.msk import MskIamMechanism
 
 export {
-    # Core
-    TopicPartition, BrokerMetadata, PartitionMetadata, OffsetAndMetadata, OffsetAndTimestamp,
-    KafkaError, BrokerResponseError, errorForCode,
-    KafkaFuture,
+    #AdminKafkaAdminClient,
+    #ConsumerKafkaConsumer,
+    #CoreTopicPartition,
+    #MetricsMetrics,
+    #ProducerKafkaProducer,
+    #RecordsKafkaRecord,
+    #SASLSaslMechanism,
+    ASSIGNMENT_RANGE,
+    ASSIGNMENT_ROUND_ROBIN,
+    Avg,
+    BrokerConnection,
+    BrokerMetadata,
+    BrokerResponseError,
+    ClusterDescription,
     ClusterMetadata,
-    KafkaClient, BrokerConnection,
-    SECURITY_PLAINTEXT, SECURITY_SSL, SECURITY_SASL_PLAINTEXT, SECURITY_SASL_SSL,
-
-    # Producer
-    KafkaProducer,
-    Partitioner, DefaultPartitioner, RoundRobinPartitioner,
-    RecordAccumulator, Sender,
-    TransactionManager,
-    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
-    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
-
-    # Consumer
-    KafkaConsumer,
-    SubscriptionState, TopicPartitionState,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
-    ConsumerRecord, FetchedRecords, Fetcher,
+    ConfigEntry,
     ConsumerCoordinator,
-    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN,
-
-    # Admin
-    KafkaAdminClient,
-    NewTopic, TopicDescription, ConfigEntry, ClusterDescription,
-
-    # Metrics
-    Metrics, Sensor, KafkaMetric, MetricName, MetricConfig,
-    Measurable, Stat, Quota,
-    MetricsReporter, DictReporter,
-    Avg, Count, Max, Min, Total, Rate,
-
-    # Records
-    KafkaRecord, KafkaRecordHeader,
-    RecordBatch, RecordBatchBuilder,
-    LegacyRecord, LegacyRecordBatch, MemoryRecords,
-
-    # SASL
-    SaslMechanism, PlainMechanism, ScramMechanism, OAuthBearerMechanism,
-    GssapiMechanism, MskIamMechanism
+    ConsumerRecord,
+    Count,
+    DefaultPartitioner,
+    DictReporter,
+    FetchedRecords,
+    Fetcher,
+    GssapiMechanism,
+    KafkaClient,
+    KafkaError,
+    KafkaFuture,
+    KafkaMetric,
+    KafkaRecordHeader,
+    LegacyRecord,
+    LegacyRecordBatch,
+    Max,
+    Measurable,
+    MemoryRecords,
+    MetricConfig,
+    MetricName,
+    MetricsReporter,
+    Min,
+    MskIamMechanism,
+    NewTopic,
+    OAuthBearerMechanism,
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    OFFSET_RESET_NONE,
+    OffsetAndMetadata,
+    OffsetAndTimestamp,
+    PartitionMetadata,
+    Partitioner,
+    PlainMechanism,
+    Quota,
+    Rate,
+    RecordAccumulator,
+    RecordBatch,
+    RecordBatchBuilder,
+    RoundRobinPartitioner,
+    SECURITY_PLAINTEXT,
+    SECURITY_SASL_PLAINTEXT,
+    SECURITY_SASL_SSL,
+    SECURITY_SSL,
+    ScramMechanism,
+    Sender,
+    Sensor,
+    Stat,
+    SubscriptionState,
+    TXN_ABORTING,
+    TXN_COMMITTING,
+    TXN_FATAL_ERROR,
+    TXN_IN_TRANSACTION,
+    TXN_READY,
+    TXN_UNINITIALIZED,
+    TopicDescription,
+    TopicPartitionState,
+    Total,
+    TransactionManager,
+    errorForCode
 }

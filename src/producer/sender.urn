@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/producer/sender.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/producer/sender.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,19 +22,19 @@
 
 package kafka.producer.sender
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import writeByteAt
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.future import KafkaFuture
+from kafka.producer.accumulator import PartitionBatch, PartitionQueue, RecordAccumulator
+from kafka.protocol.api import API_PRODUCE
+from kafka.protocol.header import readResponseHeader, writeRequestHeader
+from kafka.protocol.produce import ProducePartitionData, ProduceRequest, ProduceResponse, ProduceTopicData
+from kafka.record.batch import RecordBatch
 from uranite.encoding.binary import copyBytes
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from producer.accumulator import RecordAccumulator, PartitionQueue, PartitionBatch
-from record.batch import RecordBatch
-from protocol.api import API_PRODUCE
-from protocol.header import writeRequestHeader, readResponseHeader
-from protocol.produce import ProduceRequest, ProduceTopicData, ProducePartitionData, ProduceResponse
-from future import KafkaFuture
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public class Sender:
 
@@ -157,11 +157,15 @@ public class Sender:
                                         batch.future.fail( -1, "no response" )
                                 else:
                                     batch.future.succeed( 0 )
+                                batch.sent = True
                                 totalSent = totalSent + 1
                             else:
                                 batch.future.fail( -1, "send failed" )
+                                batch.sent = True
 
                             readyIndex = readyIndex + 1
+
+                queue.removeSentBatches()
 
             queueIndex = queueIndex + 1
 

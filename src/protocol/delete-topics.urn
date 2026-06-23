@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/delete-topics.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/delete-topics.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -21,17 +21,22 @@
 
 package kafka.protocol.deletetopics
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
-from uranite.functions.builtin import ptrToString
-from protocol.types import {
-    writeString, readString,
-    writeCompactString, readCompactString,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public class DeleteTopicsRequest:
 
@@ -166,7 +171,7 @@ public class DeleteTopicsRequest:
             dealloc( self.topicNamesAddress )
             self.topicNamesAddress = 0
 
-public class DeleteTopicResult:
+public struct DeleteTopicResult:
 
     """
     Per-topic result from DeleteTopics response.
@@ -306,7 +311,7 @@ public class DeleteTopicsResponse:
             self.resultsAddress = 0
 
 export {
-    DeleteTopicsRequest,
     DeleteTopicResult,
+    DeleteTopicsRequest,
     DeleteTopicsResponse
 }

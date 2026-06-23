@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/protocol/txn-offset-commit.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/protocol/txn-offset-commit.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,19 +22,26 @@
 
 package kafka.protocol.txnoffsetcommit
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactNullableString,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactNullableString,
+    writeCompactString,
+    writeNullableString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeNullableString, readNullableString,
-    writeCompactString, readCompactString,
-    writeCompactNullableString, readCompactNullableString,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
-public class TxnOffsetCommitPartition:
+public struct TxnOffsetCommitPartition:
 
     """
     A single partition offset to commit within a transaction.
@@ -323,7 +330,7 @@ public class TxnOffsetCommitRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class TxnOffsetCommitPartitionResponse:
+public struct TxnOffsetCommitPartitionResponse:
 
     """
     Per-partition result from TxnOffsetCommit response.
@@ -470,8 +477,8 @@ public class TxnOffsetCommitResponse:
 
 export {
     TxnOffsetCommitPartition,
-    TxnOffsetCommitTopic,
-    TxnOffsetCommitRequest,
     TxnOffsetCommitPartitionResponse,
-    TxnOffsetCommitResponse
+    TxnOffsetCommitRequest,
+    TxnOffsetCommitResponse,
+    TxnOffsetCommitTopic
 }

@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/record/legacy-record.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/record/legacy-record.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -41,11 +41,11 @@
 
 package kafka.record.legacyrecord
 
+from uranite.encoding.binary import copyBytes
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.encoding.crc32 import crc32
-from uranite.memory.allocator import alloc, dealloc
 from uranite.io.syscall import readByteAt, writeByteAt
-from uranite.encoding.binary import copyBytes
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 MAGIC_V0 = 0
 const I64 MAGIC_V1 = 1
@@ -260,7 +260,9 @@ public class LegacyRecord:
             self.valueAddress = 0
 
 export {
-    MAGIC_V0, MAGIC_V1,
-    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
-    LegacyRecord
+    LEGACY_RECORD_OVERHEAD_V0,
+    LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord,
+    MAGIC_V0,
+    MAGIC_V1
 }

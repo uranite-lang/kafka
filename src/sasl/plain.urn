@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/sasl/plain.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/sasl/plain.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -23,10 +23,10 @@
 
 package kafka.sasl.plain
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen, writeByteAt, readByteAt
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.encoding.binary import copyBytes
-from sasl.mechanism import SaslMechanism
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public class PlainMechanism implements SaslMechanism:
 
@@ -108,12 +108,29 @@ public class PlainMechanism implements SaslMechanism:
 
         return self.messageLength
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process the server's response. PLAIN authentication completes
-        in a single round trip — the server either accepts or rejects
-        the credentials.
+        Process the server's response from a String. PLAIN completes
+        in a single round trip.
+
+        Parameters:
+            serverResponse (String):
+                The server's response (ignored for PLAIN).
+
+        Returns:
+            Boolean:
+                Always True (single-step mechanism).
+        """
+
+        self.completed = True
+        return True
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's response from raw bytes. PLAIN completes
+        in a single round trip.
 
         Parameters:
             serverBytesAddress (I64):

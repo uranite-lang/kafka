@@ -1,0 +1,29 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
+from uranite.io.console import puts
+
+
+function main() -> I64:
+
+    puts( "=== Admin constructor test ===" )
+
+    puts( "1. IP parsed" )
+
+    puts( "2. creating KafkaClient..." )
+    KafkaClient client = new KafkaClient( "test-admin" )
+    puts( "3. KafkaClient created" )
+
+    puts( "4. calling bootstrap..." )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
+    puts( "5. bootstrap returned:", bootstrapped )
+
+    if not bootstrapped:
+        puts( "bootstrap failed — testing metadata refresh directly" )
+
+    puts( "6. closing..." )
+    client.close()
+    puts( "7. done" )
+
+    return 0

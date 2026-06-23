@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/consumer/fetcher.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/consumer/fetcher.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -22,23 +22,38 @@
 
 package kafka.consumer.fetcher
 
-from uranite.memory.allocator import alloc, dealloc
-from uranite.encoding.buffer import BinaryBuffer
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, SubscriptionState, TopicPartitionState
+from kafka.protocol.api import API_FETCH, API_LIST_OFFSETS
+from kafka.protocol.fetch import {
+    FetchPartitionData,
+    FetchPartitionResponse,
+    FetchRequest,
+    FetchResponse,
+    FetchTopicData,
+    FetchTopicResponse
+}
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.list-offsets import {
+    ListOffsetsPartition,
+    ListOffsetsPartitionResponse,
+    ListOffsetsRequest,
+    ListOffsetsResponse,
+    ListOffsetsTopic,
+    ListOffsetsTopicResponse
+}
+from kafka.record.batch import RecordBatch
+from kafka.record.legacy-batch import LegacyRecordBatch
+from kafka.record.legacy-record import LegacyRecord
+from kafka.record.memory-records import BatchEntry, MemoryRecords
+from kafka.record.record import KafkaRecord
 from uranite.encoding.binary import copyBytes
-from uranite.io.syscall import readByteAt
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
-from protocol.api import API_FETCH, API_LIST_OFFSETS
-from protocol.header import readResponseHeader
-from protocol.fetch import FetchRequest, FetchResponse
-from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsResponse
-from record.memory-records import MemoryRecords, BatchEntry
-from record.batch import RecordBatch
-from record.record import KafkaRecord
-from record.legacy-batch import LegacyRecordBatch
-from record.legacy-record import LegacyRecord
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 MAX_FETCHED_RECORDS = 4096
 const I64 DEFAULT_FETCH_MIN_BYTES = 1
@@ -46,26 +61,53 @@ const I64 DEFAULT_FETCH_MAX_BYTES = 52428800
 const I64 DEFAULT_FETCH_MAX_WAIT_MS = 500
 const I64 DEFAULT_MAX_PARTITION_FETCH_BYTES = 1048576
 
-public class ConsumerRecord:
+function bytesToString( I64 sourceAddress, I64 sourceLength ) -> String:
+
+    """
+    Copy raw bytes from a memory address into a new null-terminated
+    String. Returns an empty string for null data (length <= 0).
+
+    Parameters:
+        sourceAddress (I64):
+            Base address of the byte data.
+        sourceLength (I64):
+            Length in bytes (-1 for null).
+
+    Returns:
+        String:
+            A String containing a copy of the bytes.
+
+    Complexity:
+        Time: O(n) where n is sourceLength
+        Space: O(n)
+    """
+
+    if sourceLength <= 0:
+        return ""
+    I64 stringBuffer = alloc( sourceLength + 1 )
+    copyBytes( sourceAddress, 0, stringBuffer, 0, sourceLength )
+    writeByteAt( stringBuffer, sourceLength, 0 )
+    return ptrToString( stringBuffer )
+
+public struct ConsumerRecord:
 
     """
     A single fetched record with topic, partition, offset, timestamp,
-    key, and value. Holds raw memory addresses for key and value data
-    — zero-copy from fetch response buffer.
+    key, and value as Strings. Null keys and values are represented
+    as empty strings; check serializedKeySize/serializedValueSize
+    for -1 to distinguish null from empty.
     """
 
     public String topicName
     public I64 partitionIndex
     public I64 offset
     public I64 timestamp
-    public I64 keyAddress
-    public I64 keyLength
-    public I64 valueAddress
-    public I64 valueLength
+    public String key
+    public String value
     public I64 serializedKeySize
     public I64 serializedValueSize
 
-    public function ConsumerRecord( self, String topicName, I64 partitionIndex, I64 offset, I64 timestamp, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> Void:
+    public function ConsumerRecord( self, String topicName, I64 partitionIndex, I64 offset, I64 timestamp, String key, String value, I64 serializedKeySize, I64 serializedValueSize ) -> Void:
 
         """
         Parameters:
@@ -77,26 +119,24 @@ public class ConsumerRecord:
                 Record offset.
             timestamp (I64):
                 Record timestamp.
-            keyAddress (I64):
-                Address of key bytes.
-            keyLength (I64):
-                Key length (-1 for null).
-            valueAddress (I64):
-                Address of value bytes.
-            valueLength (I64):
-                Value length (-1 for null).
+            key (String):
+                Record key (empty if null).
+            value (String):
+                Record value (empty if null).
+            serializedKeySize (I64):
+                Original key size in bytes (-1 for null).
+            serializedValueSize (I64):
+                Original value size in bytes (-1 for null).
         """
 
         self.topicName = topicName
         self.partitionIndex = partitionIndex
         self.offset = offset
         self.timestamp = timestamp
-        self.keyAddress = keyAddress
-        self.keyLength = keyLength
-        self.valueAddress = valueAddress
-        self.valueLength = valueLength
-        self.serializedKeySize = keyLength
-        self.serializedValueSize = valueLength
+        self.key = key
+        self.value = value
+        self.serializedKeySize = serializedKeySize
+        self.serializedValueSize = serializedValueSize
 
 public class FetchedRecords:
 
@@ -342,8 +382,11 @@ public class Fetcher:
             return
 
         BinaryBuffer requestBody = new BinaryBuffer( 512 )
-        FetchRequest fetchRequest = new FetchRequest( 4, -1, self.fetchMaxWaitMs, self.fetchMinBytes, self.fetchMaxBytes )
-        fetchRequest.addPartition( partitionState.topicName, partitionState.partitionIndex, partitionState.position, self.maxPartitionFetchBytes )
+        FetchRequest fetchRequest = new FetchRequest( 4, self.fetchMaxWaitMs, self.fetchMinBytes, self.fetchMaxBytes )
+        FetchTopicData fetchTopic = new FetchTopicData( partitionState.topicName )
+        FetchPartitionData fetchPartition = new FetchPartitionData( partitionState.partitionIndex, partitionState.position, self.maxPartitionFetchBytes )
+        fetchTopic.addPartition( fetchPartition )
+        fetchRequest.addTopic( fetchTopic )
         fetchRequest.encode( requestBody )
 
         I64 correlationId = connection.sendRequest( API_FETCH, 4, requestBody )
@@ -357,8 +400,8 @@ public class Fetcher:
             return
 
         readResponseHeader( responseBuffer, 0 )
-        FetchResponse fetchResponse = new FetchResponse( 4 )
-        fetchResponse.decode( responseBuffer, 0 )
+        FetchResponse fetchResponse = new FetchResponse()
+        fetchResponse.decode( responseBuffer, 4 )
 
         if fetchResponse.topicCount > 0:
             I64 topicIdx = 0
@@ -371,11 +414,11 @@ public class Fetcher:
 
                     if errorCode == 0:
                         partitionState.highWatermark = highWatermark
-                        I64 recordsAddress = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsAddress
-                        I64 recordsLength = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordsLength
+                        I64 recordBatchAddress = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordBatchAddress
+                        I64 recordBatchLength = fetchResponse.getTopicResponse( topicIdx ).getPartitionResponse( partIdx ).recordBatchLength
 
-                        if recordsLength > 0:
-                            self.parseRecords( partitionState, recordsAddress, recordsLength )
+                        if recordBatchLength > 0:
+                            self.parseRecords( partitionState, recordBatchAddress, recordBatchLength )
                     else:
                         if errorCode == 1:
                             self.handleOffsetOutOfRange( partitionState )
@@ -385,7 +428,7 @@ public class Fetcher:
 
         responseBuffer.destroy()
 
-    protect function parseRecords( self, TopicPartitionState partitionState, I64 recordsAddress, I64 recordsLength ) -> Void:
+    protect function parseRecords( self, TopicPartitionState partitionState, I64 recordBatchAddress, I64 recordBatchLength ) -> Void:
 
         """
         Parse raw record data into ConsumerRecords and advance
@@ -394,9 +437,9 @@ public class Fetcher:
         Parameters:
             partitionState (TopicPartitionState):
                 Partition being fetched.
-            recordsAddress (I64):
+            recordBatchAddress (I64):
                 Address of raw record bytes.
-            recordsLength (I64):
+            recordBatchLength (I64):
                 Length of record data.
 
         Complexity:
@@ -404,14 +447,14 @@ public class Fetcher:
             Space: O(r)
         """
 
-        MemoryRecords memoryRecords = new MemoryRecords( recordsAddress, recordsLength )
-        memoryRecords.parse()
+        MemoryRecords memoryRecords = new MemoryRecords( recordBatchAddress, recordBatchLength, False )
+        I64 parsedBatchCount = memoryRecords.parse()
 
         I64 highestOffset = partitionState.position
         I64 batchIndex = 0
 
-        while batchIndex < memoryRecords.batchCount:
-            BatchEntry batchEntry = memoryRecords.getBatch( batchIndex )
+        while batchIndex < parsedBatchCount:
+            BatchEntry batchEntry = memoryRecords.getBatchEntry( batchIndex )
 
             if batchEntry.batchType == 2:
                 ?RecordBatch batch = None
@@ -423,7 +466,9 @@ public class Fetcher:
                     I64 absoluteTimestamp = batch.firstTimestamp + record.timestampDelta
 
                     if absoluteOffset >= partitionState.position:
-                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, absoluteOffset, absoluteTimestamp, record.keyAddress, record.keyLength, record.valueAddress, record.valueLength )
+                        String recordKey = bytesToString( record.keyAddress, record.keyLength )
+                        String recordValue = bytesToString( record.valueAddress, record.valueLength )
+                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, absoluteOffset, absoluteTimestamp, recordKey, recordValue, record.keyLength, record.valueLength )
                         self.pendingRecords.addRecord( consumerRecord )
 
                         if absoluteOffset >= highestOffset:
@@ -439,7 +484,9 @@ public class Fetcher:
                     I64 recordOffset = legacyBatch.getOffset( recordIndex )
 
                     if recordOffset >= partitionState.position:
-                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, recordOffset, legacyRecord.timestamp, legacyRecord.keyAddress, legacyRecord.keyLength, legacyRecord.valueAddress, legacyRecord.valueLength )
+                        String legacyKey = bytesToString( legacyRecord.keyAddress, legacyRecord.keyLength )
+                        String legacyValue = bytesToString( legacyRecord.valueAddress, legacyRecord.valueLength )
+                        ConsumerRecord consumerRecord = new ConsumerRecord( partitionState.topicName, partitionState.partitionIndex, recordOffset, legacyRecord.timestamp, legacyKey, legacyValue, legacyRecord.keyLength, legacyRecord.valueLength )
                         self.pendingRecords.addRecord( consumerRecord )
 
                         if recordOffset >= highestOffset:
@@ -499,7 +546,7 @@ public class Fetcher:
             return
 
         BinaryBuffer requestBody = new BinaryBuffer( 256 )
-        ListOffsetsRequest listRequest = new ListOffsetsRequest( 1, -1 )
+        ListOffsetsRequest listRequest = new ListOffsetsRequest( 1 )
         ListOffsetsTopic listTopic = new ListOffsetsTopic( partitionState.topicName )
         ListOffsetsPartition listPartition = new ListOffsetsPartition( partitionState.partitionIndex, timestampTarget )
         listTopic.addPartition( listPartition )
@@ -517,8 +564,8 @@ public class Fetcher:
             return
 
         readResponseHeader( responseBuffer, 0 )
-        ListOffsetsResponse listResponse = new ListOffsetsResponse( 1 )
-        listResponse.decode( responseBuffer, 0 )
+        ListOffsetsResponse listResponse = new ListOffsetsResponse()
+        listResponse.decode( responseBuffer, 1 )
         responseBuffer.destroy()
 
         if listResponse.topicCount > 0:
@@ -562,5 +609,7 @@ public class Fetcher:
         self.pendingRecords.destroy()
 
 export {
-    ConsumerRecord, FetchedRecords, Fetcher
+    ConsumerRecord,
+    FetchedRecords,
+    Fetcher
 }

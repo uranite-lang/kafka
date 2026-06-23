@@ -1,0 +1,45 @@
+package testing
+
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.consumer.coordinator import ConsumerCoordinator
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, SubscriptionState
+from uranite.io.console import puts
+
+function main() -> I64:
+    puts( "=== coordinator debug ===" )
+
+
+    KafkaClient client = new KafkaClient( "debug-client" )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
+    puts( "1. bootstrap:", bootOk )
+    if not bootOk:
+        return 1
+
+    ?BrokerConnection conn = client.leastLoadedConnection()
+    if conn is None:
+        puts( "2. no connection" )
+        return 1
+    puts( "2. connection ready:", conn.isReady() )
+
+    SubscriptionState subscription = new SubscriptionState( OFFSET_RESET_EARLIEST )
+    subscription.subscribe( "testing" )
+    puts( "3. subscribed topics:", subscription.getSubscribedTopicCount() )
+
+    ConsumerCoordinator coordinator = new ConsumerCoordinator( client, subscription, "debug-group-2" )
+    puts( "4. coordinator created, needsJoinGroup:", coordinator.needsJoinGroup )
+
+    puts( "5. ensureGroupStable..." )
+    Boolean stable = coordinator.ensureGroupStable()
+    puts( "6. group stable:", stable )
+
+    if not stable:
+        puts( "FAIL: group not stable" )
+        client.close()
+        return 1
+
+    puts( "7. assigned partitions:", subscription.getAssignedPartitionCount() )
+
+    client.close()
+    puts( "done" )
+    return 0

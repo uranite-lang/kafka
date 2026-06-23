@@ -1,8 +1,8 @@
 #
 # @author hxAri (hxari)
 # @create 2026-06-20 06:00
-# @update 2026-06-20 06:00
-# @github https://github.com/uranite-lang/kafka/src/record/batch.urn
+# @update 2026-06-21 01:46
+# @github https://github.com/uranite-lang/kafka/blob/prod/src/record/batch.urn
 #
 # Uranite Copyright (c) 2025 - hxAri <hxari@proton.me>
 # Uranite Licence under GNU General Public Licence v3
@@ -45,12 +45,12 @@
 
 package kafka.record.batch
 
+from kafka.record.record import KafkaRecord, KafkaRecordHeader, varintSize
+from uranite.encoding.binary import copyBytes
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.encoding.crc32c import crc32c
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
 from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt
-from uranite.encoding.binary import copyBytes
-from record.record import KafkaRecord, KafkaRecordHeader, varintSize
 
 const I64 RECORD_BATCH_OVERHEAD = 61
 const I64 MAGIC_VALUE = 2
@@ -451,6 +451,35 @@ public class RecordBatchBuilder:
         self.recordCount = self.recordCount + 1
         return offsetDelta
 
+    public function appendString( self, I64 timestamp, String key, String value ) -> I64:
+
+        """
+        Append a record with String key and value to this batch. Converts
+        strings to raw addresses internally.
+
+        Parameters:
+            timestamp (I64):
+                Record timestamp in milliseconds.
+            key (String):
+                The record key.
+            value (String):
+                The record value.
+
+        Returns:
+            I64:
+                The offset delta assigned to this record.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        I64 keyAddress = stringToPtr( key )
+        I64 keyLength = stringLen( key )
+        I64 valueAddress = stringToPtr( value )
+        I64 valueLength = stringLen( value )
+        return self.append( timestamp, keyAddress, keyLength, valueAddress, valueLength, 0, 0 )
+
     public function build( self ) -> RecordBatch:
 
         """
@@ -507,11 +536,15 @@ public class RecordBatchBuilder:
             self.recordsAddress = 0
 
 export {
-    RECORD_BATCH_OVERHEAD,
+    COMPRESSION_GZIP,
+    COMPRESSION_LZ4,
+    COMPRESSION_NONE,
+    COMPRESSION_SNAPPY,
+    COMPRESSION_ZSTD,
     MAGIC_VALUE,
-    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
-    COMPRESSION_LZ4, COMPRESSION_ZSTD,
-    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
+    RECORD_BATCH_OVERHEAD,
     RecordBatch,
-    RecordBatchBuilder
+    RecordBatchBuilder,
+    TIMESTAMP_TYPE_CREATE,
+    TIMESTAMP_TYPE_LOG_APPEND
 }
