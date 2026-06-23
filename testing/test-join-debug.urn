@@ -1,25 +1,24 @@
 package testing
 
-from uranite.io.console import puts
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_FIND_COORDINATOR, API_JOIN_GROUP
+from kafka.protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
+from kafka.structs import BrokerMetadata
+from uranite.encoding.binary import copyBytes, writeI16Be, writeI32Be
 from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from uranite.encoding.binary import copyBytes, writeI32Be, writeI16Be
-from structs import parseIpv4String, BrokerMetadata
-from client import KafkaClient
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from cluster import ClusterMetadata
-from protocol.api import API_FIND_COORDINATOR, API_JOIN_GROUP
-from protocol.header import readResponseHeader
-from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
-from protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
 
 function main() -> I64:
     puts( "=== joinGroup manual debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
     KafkaClient client = new KafkaClient( "join-debug" )
-    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrap:", bootOk )
     if not bootOk:
         return 1
