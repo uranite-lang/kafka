@@ -34,13 +34,13 @@
 
 package kafka.record.record
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
 from uranite.encoding.binary import copyBytes
+from uranite.encoding.buffer import BinaryBuffer
 from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
-public class KafkaRecordHeader:
+public struct KafkaRecordHeader:
 
     """
     A single header within a Kafka record. Headers are key-value pairs
@@ -303,7 +303,7 @@ public function varintSize( I64 value ) -> I64:
     return 5
 
 export {
-    KafkaRecordHeader,
     KafkaRecord,
+    KafkaRecordHeader,
     varintSize
 }
