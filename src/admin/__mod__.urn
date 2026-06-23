@@ -20,10 +20,13 @@
 
 package kafka.admin
 
-from admin.types import NewTopic, TopicDescription, ConfigEntry, ClusterDescription
-from admin.admin import KafkaAdminClient
+from kafka.admin.admin import KafkaAdminClient
+from kafka.admin.types import ClusterDescription, ConfigEntry, NewTopic, TopicDescription
 
 export {
-    NewTopic, TopicDescription, ConfigEntry, ClusterDescription,
-    KafkaAdminClient
+    ClusterDescription,
+    ConfigEntry,
+    KafkaAdminClient,
+    NewTopic,
+    TopicDescription
 }
