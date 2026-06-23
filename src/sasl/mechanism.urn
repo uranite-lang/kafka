@@ -23,6 +23,8 @@
 
 package kafka.sasl.mechanism
 
+
+
 public interface SaslMechanism:
 
     """
@@ -63,11 +65,26 @@ public interface SaslMechanism:
                 Length in bytes.
         """
 
-    public function receive( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+    public function receive( self, String serverResponse ) -> Boolean:
 
         """
-        Process the server's authentication response. Returns True if
-        authentication is complete (either success or final step).
+        Process the server's authentication response from a String.
+        Returns True if authentication is complete.
+
+        Parameters:
+            serverResponse (String):
+                The server's response.
+
+        Returns:
+            Boolean:
+                True if the authentication exchange is complete.
+        """
+
+    public function receiveRaw( self, I64 serverBytesAddress, I64 serverBytesLength ) -> Boolean:
+
+        """
+        Process the server's authentication response from raw bytes.
+        Returns True if authentication is complete.
 
         Parameters:
             serverBytesAddress (I64):
