@@ -30,8 +30,8 @@
 
 package kafka.future
 
-from uranite.os.sync.spinlock import Spinlock
 from uranite.memory.allocator import alloc, dealloc
+from uranite.os.sync.spinlock import Spinlock
 
 const I64 STATE_PENDING = 0
 const I64 STATE_SUCCEEDED = 1
@@ -298,6 +298,8 @@ public class KafkaFuture:
             self.callbacksAddress = 0
 
 export {
-    STATE_PENDING, STATE_SUCCEEDED, STATE_FAILED,
-    KafkaFuture
+    KafkaFuture,
+    STATE_FAILED,
+    STATE_PENDING,
+    STATE_SUCCEEDED
 }
