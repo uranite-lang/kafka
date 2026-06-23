@@ -22,12 +22,15 @@
 
 package kafka.protocol.find_coordinator
 
-from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import {
-    writeString, readString,
-    writeCompactString, readCompactString,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
 
 const I64 COORDINATOR_TYPE_GROUP = 0
 """Coordinator type for consumer groups."""
@@ -158,7 +161,8 @@ public class FindCoordinatorResponse:
             skipTaggedFields( buffer )
 
 export {
-    COORDINATOR_TYPE_GROUP, COORDINATOR_TYPE_TRANSACTION,
+    COORDINATOR_TYPE_GROUP,
+    COORDINATOR_TYPE_TRANSACTION,
     FindCoordinatorRequest,
     FindCoordinatorResponse
 }
