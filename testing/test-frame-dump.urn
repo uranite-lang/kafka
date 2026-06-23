@@ -1,23 +1,23 @@
 package testing
 
-from uranite.io.console import puts
-from uranite.encoding.buffer import BinaryBuffer
+from kafka.admin.types import NewTopic
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_CREATE_TOPICS
+from kafka.protocol.create-topics import CreateTopicsRequest
+from kafka.protocol.header import writeRequestHeader
+from kafka.protocol.types import writeArrayLength, writeString
 from uranite.encoding.binary import copyBytes
-from uranite.io.syscall import readByteAt, writeByteAt, stringToPtr, stringLen
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
 from uranite.memory.allocator import alloc, dealloc
-from uranite.net.socket import socketSend, socketRecv
-from structs import parseIpv4String
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from admin.types import NewTopic
-from protocol.api import API_CREATE_TOPICS
-from protocol.header import writeRequestHeader
-from protocol.create-topics import CreateTopicsRequest
-from protocol.types import writeString, writeArrayLength
+from uranite.net.address import parseIpv4
+from uranite.net.socket import socketRecv, socketSend
 
 function main() -> I64:
     puts( "=== frame dump ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
     BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
     Boolean connected = connection.connect()
     if not connected:
