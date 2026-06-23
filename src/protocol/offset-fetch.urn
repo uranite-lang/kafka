@@ -21,18 +21,25 @@
 
 package kafka.protocol.offset_fetch
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from protocol.types import {
-    writeString, readString, readNullableString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString, readCompactNullableString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactNullableString,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
-public class OffsetFetchPartition:
+public struct OffsetFetchPartition:
 
     """
     Per-partition entry in an OffsetFetch request specifying which
@@ -215,7 +222,7 @@ public class OffsetFetchRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class OffsetFetchPartitionResponse:
+public struct OffsetFetchPartitionResponse:
 
     """
     Per-partition response from an OffsetFetch request. Contains the
@@ -424,9 +431,9 @@ public class OffsetFetchResponse:
 
 export {
     OffsetFetchPartition,
-    OffsetFetchTopic,
-    OffsetFetchRequest,
     OffsetFetchPartitionResponse,
-    OffsetFetchTopicResponse,
-    OffsetFetchResponse
+    OffsetFetchRequest,
+    OffsetFetchResponse,
+    OffsetFetchTopic,
+    OffsetFetchTopicResponse
 }
