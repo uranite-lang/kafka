@@ -24,29 +24,46 @@
 
 package kafka.consumer.coordinator
 
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.consumer.subscription import SubscriptionState, TopicPartitionState
+from kafka.protocol.api import {
+    API_FIND_COORDINATOR,
+    API_HEARTBEAT,
+    API_JOIN_GROUP,
+    API_LEAVE_GROUP,
+    API_OFFSET_COMMIT,
+    API_OFFSET_FETCH,
+    API_SYNC_GROUP
+}
+from kafka.protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.heartbeat import HeartbeatRequest, HeartbeatResponse
+from kafka.protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
+from kafka.protocol.leave-group import LeaveGroupRequest, LeaveGroupResponse
+from kafka.protocol.offset-commit import OffsetCommitPartition, OffsetCommitRequest, OffsetCommitResponse, OffsetCommitTopic
+from kafka.protocol.offset-fetch import {
+    OffsetFetchPartitionResponse,
+    OffsetFetchRequest,
+    OffsetFetchResponse,
+    OffsetFetchTopic,
+    OffsetFetchTopicResponse
+}
+from kafka.protocol.sync-group import SyncGroupAssignment, SyncGroupRequest, SyncGroupResponse
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.encoding.binary import {
+    copyBytes,
+    readI16Be,
+    readI32Be,
+    writeI16Be,
+    writeI32Be
+}
 from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import equals
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr, writeByteAt
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt, writeByteAt
-from uranite.functions.builtin import equals
-from uranite.encoding.binary import copyBytes, writeI32Be, readI32Be, writeI16Be, readI16Be
-from uranite.datetime.datetime import currentTimeNanos
-from client import KafkaClient
-from connection import BrokerConnection
-from consumer.subscription import SubscriptionState, TopicPartitionState
-from cluster import ClusterMetadata
-from protocol.api import {
-    API_FIND_COORDINATOR, API_JOIN_GROUP, API_SYNC_GROUP,
-    API_HEARTBEAT, API_LEAVE_GROUP, API_OFFSET_COMMIT, API_OFFSET_FETCH
-}
-from protocol.header import readResponseHeader
-from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
-from protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
-from protocol.sync-group import SyncGroupRequest, SyncGroupAssignment, SyncGroupResponse
-from protocol.heartbeat import HeartbeatRequest, HeartbeatResponse
-from protocol.leave-group import LeaveGroupRequest, LeaveGroupResponse
-from protocol.offset-commit import OffsetCommitRequest, OffsetCommitTopic, OffsetCommitPartition, OffsetCommitResponse
-from protocol.offset-fetch import OffsetFetchRequest, OffsetFetchTopic, OffsetFetchTopicResponse, OffsetFetchPartitionResponse, OffsetFetchResponse
 
 const I64 COORDINATOR_NONE = -1
 const I64 COORDINATOR_FINDING = 0
@@ -846,7 +863,10 @@ public class ConsumerCoordinator:
         return self.needsJoinGroup
 
 export {
-    ConsumerCoordinator,
-    COORDINATOR_NONE, COORDINATOR_FINDING, COORDINATOR_READY,
-    ASSIGNMENT_RANGE, ASSIGNMENT_ROUND_ROBIN
+    ASSIGNMENT_RANGE,
+    ASSIGNMENT_ROUND_ROBIN,
+    COORDINATOR_FINDING,
+    COORDINATOR_NONE,
+    COORDINATOR_READY,
+    ConsumerCoordinator
 }
