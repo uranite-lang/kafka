@@ -25,17 +25,17 @@
 
 package kafka.producer.transactionmanager
 
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection
+from kafka.protocol.add-offsets-to-txn import AddOffsetsToTxnRequest, AddOffsetsToTxnResponse
+from kafka.protocol.add-partitions-to-txn import AddPartitionsToTxnRequest, AddPartitionsToTxnResponse, AddPartitionsToTxnTopic
+from kafka.protocol.api import API_ADD_OFFSETS_TO_TXN, API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_INIT_PRODUCER_ID
+from kafka.protocol.end-txn import EndTxnRequest, EndTxnResponse
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.init-producer-id import InitProducerIdRequest, InitProducerIdResponse
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from client import KafkaClient
-from connection import BrokerConnection
-from protocol.api import API_INIT_PRODUCER_ID, API_ADD_PARTITIONS_TO_TXN, API_END_TXN, API_ADD_OFFSETS_TO_TXN
-from protocol.header import readResponseHeader
-from protocol.init-producer-id import InitProducerIdRequest, InitProducerIdResponse
-from protocol.add-partitions-to-txn import AddPartitionsToTxnTopic, AddPartitionsToTxnRequest, AddPartitionsToTxnResponse
-from protocol.end-txn import EndTxnRequest, EndTxnResponse
-from protocol.add-offsets-to-txn import AddOffsetsToTxnRequest, AddOffsetsToTxnResponse
 
 const I64 TXN_UNINITIALIZED = 0
 const I64 TXN_READY = 1
@@ -481,7 +481,11 @@ public class TransactionManager:
             self.sequenceNumbersAddress = 0
 
 export {
-    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
-    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+    TXN_ABORTING,
+    TXN_COMMITTING,
+    TXN_FATAL_ERROR,
+    TXN_IN_TRANSACTION,
+    TXN_READY,
+    TXN_UNINITIALIZED,
     TransactionManager
 }
