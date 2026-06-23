@@ -22,18 +22,25 @@
 
 package kafka.client
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_DISCONNECTED, STATE_READY
+from kafka.protocol.api import API_METADATA
+from kafka.protocol.header import readResponseHeader, writeRequestHeader
+from kafka.protocol.metadata import {
+    BrokerInfo,
+    MetadataRequest,
+    MetadataResponse,
+    PartitionInfo,
+    TopicInfo
+}
+from kafka.sasl.mechanism import SaslMechanism
+from kafka.structs import BrokerMetadata, PartitionMetadata
 from uranite.encoding.binary import copyBytes
-from connection import BrokerConnection, STATE_READY, STATE_DISCONNECTED, SECURITY_PLAINTEXT
-from cluster import ClusterMetadata
-from structs import BrokerMetadata, PartitionMetadata, parseIpv4String
-from protocol.api import API_METADATA
-from protocol.header import writeRequestHeader, readResponseHeader
-from protocol.metadata import MetadataRequest, MetadataResponse, BrokerInfo, TopicInfo, PartitionInfo
-from sasl.mechanism import SaslMechanism
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.address import HostAddress, parseHostPort, parseIpv4
+from uranite.os.sync.spinlock import Spinlock
 
 const I64 MAX_CONNECTIONS = 64
 const I64 METADATA_REFRESH_BACKOFF_MS = 100
@@ -92,6 +99,29 @@ public class KafkaClient:
         self.useSasl = True
         self.saslMechanism = mechanism
 
+    public function bootstrap( self, String bootstrapAddress ) -> Boolean:
+
+        """
+        Connect to a bootstrap broker specified as "host:port" and fetch
+        initial metadata.
+
+        Parameters:
+            bootstrapAddress (String):
+                Bootstrap broker address in "host:port" format
+                (e.g., "127.0.0.1:9092").
+
+        Returns:
+            Boolean:
+                True if bootstrap succeeded.
+
+        Complexity:
+            Time: O(network)
+            Space: O(b + t) where b=brokers, t=topics in metadata
+        """
+
+        HostAddress resolved = parseHostPort( bootstrapAddress )
+        return self.bootstrap( resolved.ipAddress, resolved.port )
+
     public function bootstrap( self, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Boolean:
 
         """
@@ -134,6 +164,36 @@ public class KafkaClient:
 
         Boolean metadataOk = self.refreshMetadata( connection )
         return metadataOk
+
+    public function bootstrapMultiple( self, String bootstrapServers[] ) -> Boolean:
+
+        """
+        Try each bootstrap server in order until one succeeds. Each
+        entry is a "host:port" string. Returns True on first successful
+        connection with metadata fetch.
+
+        Parameters:
+            bootstrapServers (String[]):
+                Variadic list of "host:port" broker addresses.
+
+        Returns:
+            Boolean:
+                True if at least one bootstrap succeeded.
+
+        Complexity:
+            Time: O(n * network) where n is number of servers
+            Space: O(1)
+        """
+
+        I64 serverIndex = 0
+        I64 serverCount = bootstrapServers.length()
+        while serverIndex < serverCount:
+            String serverAddress = bootstrapServers.get( serverIndex )
+            Boolean connected = self.bootstrap( serverAddress )
+            if connected:
+                return True
+            serverIndex = serverIndex + 1
+        return False
 
     public function refreshMetadata( self, BrokerConnection connection ) -> Boolean:
 
@@ -182,7 +242,8 @@ public class KafkaClient:
             asm volatile "movq ($1), $0" : output( "=r" brokerInfoRawPtr ) : input( "r" brokerInfoSlotAddress ) : clobber()
             ?BrokerInfo brokerInfoRef = None
             asm volatile "movq $1, $0" : output( "=r" brokerInfoRef ) : input( "r" brokerInfoRawPtr ) : clobber()
-            I64 brokerIpAddress = parseIpv4String( brokerInfoRef.host )
+            String brokerHost = brokerInfoRef.host
+            I64 brokerIpAddress = parseIpv4( brokerHost )
             if brokerIpAddress == 0:
                 brokerIpAddress = connection.ipAddress
             BrokerMetadata broker = new BrokerMetadata(
