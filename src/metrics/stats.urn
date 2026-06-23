@@ -24,10 +24,10 @@
 
 package kafka.metrics.stats
 
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.stat import Stat
 from uranite.memory.allocator import alloc, dealloc
-from metrics.metric-config import MetricConfig
-from metrics.stat import Stat
-from metrics.measurable import Measurable
 
 const I64 MAX_SAMPLE_BINS = 16
 
@@ -538,11 +538,11 @@ public class Rate implements Stat, Measurable:
         return ( self.windowSum * self.timeUnitMs * 1000 ) / elapsed
 
 export {
-    SampleBin,
     Avg,
     Count,
     Max,
     Min,
-    Total,
-    Rate
+    Rate,
+    SampleBin,
+    Total
 }
