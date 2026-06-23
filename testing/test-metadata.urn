@@ -1,21 +1,21 @@
 package testing
 
-from uranite.io.console import puts
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_METADATA
+from kafka.protocol.metadata import MetadataRequest
 from uranite.encoding.binary import readI32Be
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
 from uranite.io.syscall import readByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.address import parseIpv4
 from uranite.net.socket import socketRecv
 
-from structs import parseIpv4String
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from protocol.api import API_METADATA
-from protocol.metadata import MetadataRequest
 
 function main() -> I64:
     puts( "=== metadata via sendRequest ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
     BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, -1, "test", SECURITY_PLAINTEXT )
 
     Boolean connected = connection.connect()
