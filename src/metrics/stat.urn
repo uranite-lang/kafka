@@ -20,7 +20,7 @@
 
 package kafka.metrics.stat
 
-from metrics.metric-config import MetricConfig
+from kafka.metrics.metric-config import MetricConfig
 
 public interface Stat:
 
