@@ -14,40 +14,58 @@
 
 package kafka.record
 
-from record.record import KafkaRecordHeader, KafkaRecord, varintSize
-from record.batch import {
-    RECORD_BATCH_OVERHEAD, MAGIC_VALUE,
-    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
-    COMPRESSION_LZ4, COMPRESSION_ZSTD,
-    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
-    RecordBatch, RecordBatchBuilder
+from kafka.record.batch import {
+    COMPRESSION_GZIP,
+    COMPRESSION_LZ4,
+    COMPRESSION_NONE,
+    COMPRESSION_SNAPPY,
+    COMPRESSION_ZSTD,
+    MAGIC_VALUE,
+    RECORD_BATCH_OVERHEAD,
+    RecordBatch,
+    RecordBatchBuilder,
+    TIMESTAMP_TYPE_CREATE,
+    TIMESTAMP_TYPE_LOG_APPEND
 }
-from record.legacy-record import {
-    MAGIC_V0, MAGIC_V1,
-    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
-    LegacyRecord
+from kafka.record.compressor import compressRecords, compressionName, decompressRecords
+from kafka.record.legacy-batch import LOG_OVERHEAD, LegacyRecordBatch
+from kafka.record.legacy-record import {
+    LEGACY_RECORD_OVERHEAD_V0,
+    LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord,
+    MAGIC_V0,
+    MAGIC_V1
 }
-from record.legacy-batch import LOG_OVERHEAD, LegacyRecordBatch
-from record.memory-records import {
-    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
-    BatchEntry, MemoryRecords
-}
-from record.compressor import {
-    compressRecords, decompressRecords, compressionName
-}
+from kafka.record.memory-records import BATCH_TYPE_LEGACY, BATCH_TYPE_MODERN, BatchEntry, MemoryRecords
+from kafka.record.record import KafkaRecord, KafkaRecordHeader, varintSize
 
 export {
-    KafkaRecordHeader, KafkaRecord, varintSize,
-    RECORD_BATCH_OVERHEAD, MAGIC_VALUE,
-    COMPRESSION_NONE, COMPRESSION_GZIP, COMPRESSION_SNAPPY,
-    COMPRESSION_LZ4, COMPRESSION_ZSTD,
-    TIMESTAMP_TYPE_CREATE, TIMESTAMP_TYPE_LOG_APPEND,
-    RecordBatch, RecordBatchBuilder,
-    MAGIC_V0, MAGIC_V1,
-    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
+    BATCH_TYPE_LEGACY,
+    BATCH_TYPE_MODERN,
+    BatchEntry,
+    COMPRESSION_GZIP,
+    COMPRESSION_LZ4,
+    COMPRESSION_NONE,
+    COMPRESSION_SNAPPY,
+    COMPRESSION_ZSTD,
+    KafkaRecord,
+    KafkaRecordHeader,
+    LEGACY_RECORD_OVERHEAD_V0,
+    LEGACY_RECORD_OVERHEAD_V1,
+    LOG_OVERHEAD,
     LegacyRecord,
-    LOG_OVERHEAD, LegacyRecordBatch,
-    BATCH_TYPE_MODERN, BATCH_TYPE_LEGACY,
-    BatchEntry, MemoryRecords,
-    compressRecords, decompressRecords, compressionName
+    LegacyRecordBatch,
+    MAGIC_V0,
+    MAGIC_V1,
+    MAGIC_VALUE,
+    MemoryRecords,
+    RECORD_BATCH_OVERHEAD,
+    RecordBatch,
+    RecordBatchBuilder,
+    TIMESTAMP_TYPE_CREATE,
+    TIMESTAMP_TYPE_LOG_APPEND,
+    compressRecords,
+    compressionName,
+    decompressRecords,
+    varintSize
 }
