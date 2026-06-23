@@ -20,22 +20,35 @@
 
 package kafka.producer
 
-from producer.partitioner import Partitioner, DefaultPartitioner, RoundRobinPartitioner, murmur2
-from producer.accumulator import PartitionBatch, PartitionQueue, RecordAccumulator
-from producer.sender import Sender
-from producer.transaction-manager import {
-    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
-    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+from kafka.producer.accumulator import PartitionBatch, PartitionQueue, RecordAccumulator
+from kafka.producer.partitioner import DefaultPartitioner, Partitioner, RoundRobinPartitioner, murmur2
+from kafka.producer.producer import KafkaProducer
+from kafka.producer.sender import Sender
+from kafka.producer.transaction-manager import {
+    TXN_ABORTING,
+    TXN_COMMITTING,
+    TXN_FATAL_ERROR,
+    TXN_IN_TRANSACTION,
+    TXN_READY,
+    TXN_UNINITIALIZED,
     TransactionManager
 }
-from producer.producer import KafkaProducer
 
 export {
-    Partitioner, DefaultPartitioner, RoundRobinPartitioner, murmur2,
-    PartitionBatch, PartitionQueue, RecordAccumulator,
+    DefaultPartitioner,
+    KafkaProducer,
+    PartitionBatch,
+    PartitionQueue,
+    Partitioner,
+    RecordAccumulator,
+    RoundRobinPartitioner,
     Sender,
-    TXN_UNINITIALIZED, TXN_READY, TXN_IN_TRANSACTION,
-    TXN_COMMITTING, TXN_ABORTING, TXN_FATAL_ERROR,
+    TXN_ABORTING,
+    TXN_COMMITTING,
+    TXN_FATAL_ERROR,
+    TXN_IN_TRANSACTION,
+    TXN_READY,
+    TXN_UNINITIALIZED,
     TransactionManager,
-    KafkaProducer
+    murmur2
 }
