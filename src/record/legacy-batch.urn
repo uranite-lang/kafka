@@ -28,11 +28,11 @@
 
 package kafka.record.legacybatch
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import readByteAt, writeByteAt
+from kafka.record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
 from uranite.encoding.binary import copyBytes
-from record.legacy-record import LegacyRecord, MAGIC_V0, MAGIC_V1
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 LOG_OVERHEAD = 12
 
