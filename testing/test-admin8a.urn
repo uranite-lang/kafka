@@ -1,15 +1,13 @@
 package testing
 
+from kafka.admin.admin import KafkaAdminClient
 from uranite.io.console import puts
-from uranite.io.syscall import stringToPtr, stringLen
+from uranite.io.syscall import stringLen, stringToPtr
 
-from structs import parseIpv4String
-from admin.admin import KafkaAdminClient
 
 function main() -> I64:
     puts( "=== test with syscall import ===" )
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
-    KafkaAdminClient admin = new KafkaAdminClient( "test", brokerIpAddress, 9092 )
+    KafkaAdminClient admin = new KafkaAdminClient( "test", "127.0.0.1:9092" )
     puts( "created" )
     admin.close()
     return 0
