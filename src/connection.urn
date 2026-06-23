@@ -27,21 +27,30 @@
 
 package kafka.connection
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import readByteAt, writeByteAt
+from kafka.protocol.api import API_API_VERSIONS, API_SASL_AUTHENTICATE, API_SASL_HANDSHAKE
+from kafka.protocol.api-versions import ApiVersionsRequest, ApiVersionsResponse
+from kafka.protocol.header import readResponseHeader, writeRequestHeader
+from kafka.protocol.sasl-authenticate import SaslAuthenticateRequest, SaslAuthenticateResponse
+from kafka.protocol.sasl-handshake import SaslHandshakeRequest, SaslHandshakeResponse
+from kafka.sasl.mechanism import SaslMechanism
 from uranite.encoding.binary import copyBytes
-from uranite.net.socket import socketCreate, socketConnect, socketSend, socketRecv, socketClose, tcpConnect, buildSockaddrIn
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.address import HostAddress, parseHostPort
+from uranite.net.socket import {
+    buildSockaddrIn,
+    socketClose,
+    socketConnect,
+    socketCreate,
+    socketRecv,
+    socketSend,
+    tcpConnect
+}
+from uranite.net.tls import TlsSocket
+from uranite.os.sync.spinlock import Spinlock
 from uranite.os.syscall.invoke import syscall6
 from uranite.os.syscall.result import SyscallResult
-from uranite.net.tls import TlsSocket
-from protocol.header import writeRequestHeader, readResponseHeader
-from protocol.api import API_API_VERSIONS, API_SASL_HANDSHAKE, API_SASL_AUTHENTICATE
-from protocol.api-versions import ApiVersionsRequest, ApiVersionsResponse
-from protocol.sasl-handshake import SaslHandshakeRequest, SaslHandshakeResponse
-from protocol.sasl-authenticate import SaslAuthenticateRequest, SaslAuthenticateResponse
-from sasl.mechanism import SaslMechanism
 
 const I64 STATE_DISCONNECTED = 0
 const I64 STATE_CONNECTING = 1
@@ -85,9 +94,47 @@ public class BrokerConnection:
     protect I64 receiveBufferAddress
     protect I64 sendBufferAddress
 
+    public function BrokerConnection( self, String address, I64 nodeId, String clientId, I64 securityProtocol ) -> Void:
+
+        """
+        Construct a broker connection from a "host:port" address string.
+
+        Parameters:
+            address (String):
+                Broker address in "host:port" format (e.g., "10.0.0.1:9092").
+            nodeId (I64):
+                Broker node identifier.
+            clientId (String):
+                Client identifier for request headers.
+            securityProtocol (I64):
+                Security protocol constant.
+
+        Complexity:
+            Time: O(1)
+            Space: O(1)
+        """
+
+        HostAddress resolved = parseHostPort( address )
+        self.ipAddress = resolved.ipAddress
+        self.port = resolved.port
+        self.nodeId = nodeId
+        self.clientId = clientId
+        self.securityProtocol = securityProtocol
+        self.connectionState = STATE_DISCONNECTED
+        self.socketFd = -1
+        self.tlsSocket = None
+        self.sendLock = new Spinlock()
+        self.nextCorrelationId = 1
+        self.apiVersionsAddress = 0
+        self.apiVersionCount = 0
+        self.receiveBufferAddress = alloc( RECEIVE_BUFFER_SIZE )
+        self.sendBufferAddress = alloc( SEND_BUFFER_SIZE )
+
     public function BrokerConnection( self, I64 ipAddress, I64 port, I64 nodeId, String clientId, I64 securityProtocol ) -> Void:
 
         """
+        Construct a broker connection from a raw IP address.
+
         Parameters:
             ipAddress (I64):
                 Broker IPv4 address as 32-bit packed integer.
@@ -330,7 +377,7 @@ public class BrokerConnection:
                 self.connectionState = STATE_FAILED
                 return False
 
-            mechanism.receive( saslAuthResponse.authBytesAddress, saslAuthResponse.authBytesLength )
+            mechanism.receiveRaw( saslAuthResponse.authBytesAddress, saslAuthResponse.authBytesLength )
             authResponse.destroy()
 
         self.connectionState = STATE_READY
@@ -409,7 +456,7 @@ public class BrokerConnection:
         """
 
         if self.tlsSocket is not None:
-            I64 tlsHeaderRead = self.tlsSocket.receive( self.receiveBufferAddress, 4 )
+            I64 tlsHeaderRead = self.tlsSocket.receiveRaw( self.receiveBufferAddress, 4 )
             if tlsHeaderRead < 4:
                 return None
         else:
@@ -436,7 +483,7 @@ public class BrokerConnection:
                 I64 chunkSize = responseLength - totalRead
                 if chunkSize > RECEIVE_BUFFER_SIZE:
                     chunkSize = RECEIVE_BUFFER_SIZE
-                I64 tlsBytesReceived = self.tlsSocket.receive( responseDataAddress + totalRead, chunkSize )
+                I64 tlsBytesReceived = self.tlsSocket.receiveRaw( responseDataAddress + totalRead, chunkSize )
                 if tlsBytesReceived <= 0:
                     dealloc( responseDataAddress )
                     return None
@@ -481,7 +528,7 @@ public class BrokerConnection:
         """
 
         if self.tlsSocket is not None:
-            I64 tlsSent = self.tlsSocket.send( dataAddress, dataLength )
+            I64 tlsSent = self.tlsSocket.sendRaw( dataAddress, dataLength )
             return tlsSent >= 0
 
         I64 totalSent = 0
@@ -584,9 +631,19 @@ public class BrokerConnection:
             self.apiVersionsAddress = 0
 
 export {
-    STATE_DISCONNECTED, STATE_CONNECTING, STATE_HANDSHAKE,
-    STATE_CONNECTED, STATE_API_VERSIONS, STATE_SASL_HANDSHAKE,
-    STATE_SASL_AUTH, STATE_READY, STATE_FAILED, STATE_TLS_HANDSHAKE,
-    SECURITY_PLAINTEXT, SECURITY_SSL, SECURITY_SASL_PLAINTEXT, SECURITY_SASL_SSL,
-    BrokerConnection
+    BrokerConnection,
+    SECURITY_PLAINTEXT,
+    SECURITY_SASL_PLAINTEXT,
+    SECURITY_SASL_SSL,
+    SECURITY_SSL,
+    STATE_API_VERSIONS,
+    STATE_CONNECTED,
+    STATE_CONNECTING,
+    STATE_DISCONNECTED,
+    STATE_FAILED,
+    STATE_HANDSHAKE,
+    STATE_READY,
+    STATE_SASL_AUTH,
+    STATE_SASL_HANDSHAKE,
+    STATE_TLS_HANDSHAKE
 }
