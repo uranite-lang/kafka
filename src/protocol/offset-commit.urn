@@ -21,19 +21,24 @@
 
 package kafka.protocol.offset_commit
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactNullableString,
+    writeCompactString,
+    writeNullableString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeNullableString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactNullableString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
-public class OffsetCommitPartition:
+public struct OffsetCommitPartition:
 
     """
     Per-partition offset commit data: the offset to commit, leader
@@ -270,7 +275,7 @@ public class OffsetCommitRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class OffsetCommitPartitionResponse:
+public struct OffsetCommitPartitionResponse:
 
     """
     Per-partition response from an OffsetCommit request.
@@ -372,8 +377,8 @@ public class OffsetCommitResponse:
 
 export {
     OffsetCommitPartition,
-    OffsetCommitTopic,
-    OffsetCommitRequest,
     OffsetCommitPartitionResponse,
-    OffsetCommitResponse
+    OffsetCommitRequest,
+    OffsetCommitResponse,
+    OffsetCommitTopic
 }
