@@ -23,11 +23,11 @@
 
 package kafka.metrics.sensor
 
+from kafka.metrics.kafka-metric import KafkaMetric
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.stat import Stat
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from metrics.metric-config import MetricConfig
-from metrics.stat import Stat
-from metrics.kafka-metric import KafkaMetric
 
 const I64 MAX_STATS = 32
 const I64 MAX_METRICS = 32
