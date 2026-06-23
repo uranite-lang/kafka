@@ -1,14 +1,14 @@
 package testing
 
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT
 from uranite.io.console import puts
+from uranite.net.address import parseIpv4
 
-from structs import parseIpv4String
-from connection import BrokerConnection, SECURITY_PLAINTEXT
 
 function main() -> I64:
     puts( "=== NO datetime + direct connection ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
     puts( "1. IP parsed" )
 
     puts( "2. creating connection..." )
