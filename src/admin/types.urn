@@ -21,9 +21,9 @@
 
 package kafka.admin.types
 
-from uranite.memory.allocator import alloc, dealloc
 from uranite.encoding.binary import copyBytes
 from uranite.io.syscall import stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 MAX_TOPIC_CONFIGS = 32
 const I64 MAX_TOPIC_ASSIGNMENTS = 256
@@ -111,7 +111,7 @@ public class NewTopic:
             dealloc( self.configsAddress )
             self.configsAddress = 0
 
-public class TopicDescription:
+public struct TopicDescription:
 
     """
     Description of an existing topic from broker metadata.
@@ -145,7 +145,7 @@ public class TopicDescription:
         self.isInternal = isInternal
         self.errorCode = errorCode
 
-public class ConfigEntry:
+public struct ConfigEntry:
 
     """
     A single configuration entry from DescribeConfigs.
@@ -179,7 +179,7 @@ public class ConfigEntry:
         self.isDefault = isDefault
         self.isSensitive = isSensitive
 
-public class ClusterDescription:
+public struct ClusterDescription:
 
     """
     Description of the Kafka cluster.
@@ -206,5 +206,8 @@ public class ClusterDescription:
         self.brokerCount = brokerCount
 
 export {
-    NewTopic, TopicDescription, ConfigEntry, ClusterDescription
+    ClusterDescription,
+    ConfigEntry,
+    NewTopic,
+    TopicDescription
 }
