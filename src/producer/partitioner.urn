@@ -218,8 +218,8 @@ public function murmur2( I64 dataAddress, I64 dataLength ) -> I64:
     return hashState & 4294967295
 
 export {
-    Partitioner,
     DefaultPartitioner,
+    Partitioner,
     RoundRobinPartitioner,
     murmur2
 }
