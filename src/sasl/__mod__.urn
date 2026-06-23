@@ -12,18 +12,20 @@
 
 package kafka.sasl
 
-from sasl.mechanism import SaslMechanism
-from sasl.plain import PlainMechanism
-from sasl.scram import ScramMechanism, SCRAM_SHA_256, SCRAM_SHA_512
-from sasl.oauth import OAuthBearerMechanism
-from sasl.gssapi import GssapiMechanism
-from sasl.msk import MskIamMechanism
+from kafka.sasl.gssapi import GssapiMechanism
+from kafka.sasl.mechanism import SaslMechanism
+from kafka.sasl.msk import MskIamMechanism
+from kafka.sasl.oauth import OAuthBearerMechanism
+from kafka.sasl.plain import PlainMechanism
+from kafka.sasl.scram import SCRAM_SHA_256, SCRAM_SHA_512, ScramMechanism
 
 export {
-    SaslMechanism,
-    PlainMechanism,
-    ScramMechanism, SCRAM_SHA_256, SCRAM_SHA_512,
-    OAuthBearerMechanism,
     GssapiMechanism,
-    MskIamMechanism
+    MskIamMechanism,
+    OAuthBearerMechanism,
+    PlainMechanism,
+    SCRAM_SHA_256,
+    SCRAM_SHA_512,
+    SaslMechanism,
+    ScramMechanism
 }
