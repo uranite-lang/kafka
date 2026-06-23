@@ -1,17 +1,15 @@
 package testing
 
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
 from uranite.io.console import puts
-from structs import parseIpv4String
-from consumer.consumer import KafkaConsumer
-from consumer.fetcher import FetchedRecords, ConsumerRecord
-from consumer.subscription import OFFSET_RESET_EARLIEST
 
 function main() -> I64:
     puts( "=== consumer poll test ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
-    KafkaConsumer consumer = new KafkaConsumer( "poll-test", brokerIpAddress, 9092, "poll-test-group" )
+    KafkaConsumer consumer = new KafkaConsumer( "poll-test", "127.0.0.1:9092", "poll-test-group" )
     puts( "1. consumer created" )
 
     consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
