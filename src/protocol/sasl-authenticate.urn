@@ -23,16 +23,20 @@
 
 package kafka.protocol.sasl_authenticate
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import writeByteAt, readByteAt
-from uranite.functions.builtin import ptrToString
-from protocol.types import {
-    writeBytes, readBytes,
-    readString, readNullableString,
-    writeTaggedFields, skipTaggedFields,
-    writeCompactNullableBytes, readCompactBytes
+from kafka.protocol.types import {
+    readBytes,
+    readCompactBytes,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeBytes,
+    writeCompactNullableBytes,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
 
 public class SaslAuthenticateRequest:
 
