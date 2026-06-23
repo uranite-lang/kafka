@@ -24,11 +24,11 @@
 
 package kafka.consumer.subscription
 
+from uranite.encoding.binary import copyBytes
+from uranite.functions.builtin import ptrToString
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from uranite.functions.builtin import ptrToString
-from uranite.encoding.binary import copyBytes
 
 const I64 SUBSCRIPTION_NONE = 0
 const I64 SUBSCRIPTION_TOPICS = 1
@@ -728,7 +728,13 @@ public class SubscriptionState:
             self.assignedPartitionsAddress = 0
 
 export {
-    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS, SUBSCRIPTION_PATTERN,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, OFFSET_RESET_NONE,
-    TopicPartitionState, SubscriptionState
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    OFFSET_RESET_NONE,
+    SUBSCRIPTION_NONE,
+    SUBSCRIPTION_PARTITIONS,
+    SUBSCRIPTION_PATTERN,
+    SUBSCRIPTION_TOPICS,
+    SubscriptionState,
+    TopicPartitionState
 }
