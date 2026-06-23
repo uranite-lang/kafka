@@ -22,11 +22,11 @@
 
 package kafka.cluster
 
+from kafka.structs import BrokerMetadata, PartitionMetadata, TopicPartition
+from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from uranite.encoding.binary import copyBytes
-from structs import BrokerMetadata, TopicPartition, PartitionMetadata
 
 const I64 MAX_BROKERS = 64
 const I64 MAX_TOPICS = 256
