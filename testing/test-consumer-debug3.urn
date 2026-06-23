@@ -1,26 +1,24 @@
 package testing
 
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, SubscriptionState, TopicPartitionState
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import FetchPartitionResponse, FetchRequest, FetchResponse, FetchTopicResponse
+from kafka.protocol.header import readResponseHeader
+from uranite.encoding.buffer import BinaryBuffer
 from uranite.io.console import puts
 from uranite.io.syscall import stringToPtr
-from structs import parseIpv4String
-from consumer.consumer import KafkaConsumer
-from consumer.fetcher import FetchedRecords, ConsumerRecord, Fetcher
-from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST
-from client import KafkaClient
-from cluster import ClusterMetadata
-from connection import BrokerConnection
-from protocol.fetch import FetchRequest, FetchPartitionResponse, FetchTopicResponse, FetchResponse
-from protocol.header import readResponseHeader
-from protocol.api import API_FETCH
-from uranite.encoding.buffer import BinaryBuffer
 
 function main() -> I64:
     puts( "=== consumer fetch debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "fetch-debug" )
-    Boolean bootstrapped = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrapped:", bootstrapped )
 
     if not bootstrapped:
