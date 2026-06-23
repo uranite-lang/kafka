@@ -1,25 +1,30 @@
 package testing
 
-from uranite.io.console import puts
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import {
+    FetchPartitionData,
+    FetchPartitionResponse,
+    FetchRequest,
+    FetchResponse,
+    FetchTopicData,
+    FetchTopicResponse
+}
+from kafka.protocol.header import readResponseHeader
+from kafka.record.batch import RecordBatch
+from kafka.record.memory-records import BatchEntry, MemoryRecords
+from kafka.record.record import KafkaRecord
 from uranite.encoding.buffer import BinaryBuffer
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchPartitionResponse, FetchTopicResponse, FetchResponse
-from protocol.header import readResponseHeader
-from protocol.api import API_FETCH
-from record.memory-records import MemoryRecords, BatchEntry
-from record.batch import RecordBatch
-from record.record import KafkaRecord
+from uranite.io.console import puts
 
 function main() -> I64:
     puts( "=== fetch decode test ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "fetch-decode" )
-    Boolean bootstrapped = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrapped:", bootstrapped )
 
     ClusterMetadata clusterMetadata = client.getClusterMetadata()
