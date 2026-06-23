@@ -22,16 +22,22 @@
 
 package kafka.consumer.consumer
 
-from uranite.os.sync.spinlock import Spinlock
-from uranite.datetime.datetime import currentTimeNanos
-from client import KafkaClient
-from consumer.subscription import {
-    SubscriptionState, TopicPartitionState,
-    SUBSCRIPTION_NONE, SUBSCRIPTION_TOPICS, SUBSCRIPTION_PARTITIONS,
-    OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
+from kafka.client import KafkaClient
+from kafka.consumer.coordinator import ConsumerCoordinator
+from kafka.consumer.fetcher import ConsumerRecord, FetchedRecords, Fetcher
+from kafka.consumer.subscription import {
+    OFFSET_RESET_EARLIEST,
+    OFFSET_RESET_LATEST,
+    SUBSCRIPTION_NONE,
+    SUBSCRIPTION_PARTITIONS,
+    SUBSCRIPTION_TOPICS,
+    SubscriptionState,
+    TopicPartitionState
 }
-from consumer.fetcher import Fetcher, FetchedRecords, ConsumerRecord
-from consumer.coordinator import ConsumerCoordinator
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.syscall import stringLen
+from uranite.net.address import HostAddress, parseHostPort
+from uranite.os.sync.spinlock import Spinlock
 
 public class KafkaConsumer:
 
@@ -52,11 +58,34 @@ public class KafkaConsumer:
     protect I64 maxPollRecords
     protect I64 defaultResetStrategy
 
+    public function KafkaConsumer( self, String clientId, String groupId, String bootstrapServers[] ) -> Void:
+
+        """
+        Construct a consumer and connect to one of the bootstrap brokers.
+        Tries each "host:port" address in order until one succeeds. If
+        groupId is non-empty, consumer group coordination is enabled.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            groupId (String):
+                Consumer group ID (empty for manual assignment).
+            bootstrapServers (String[]):
+                One or more bootstrap broker addresses in "host:port" format
+                (e.g., "127.0.0.1:9092", "10.0.0.2:9092").
+        """
+
+        self.initConsumerDefaults( clientId, groupId )
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrapMultiple( bootstrapServers )
+        self.initConsumerComponents( groupId )
+
     public function KafkaConsumer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort, String groupId ) -> Void:
 
         """
-        Construct a consumer and connect to bootstrap broker. If
-        groupId is non-empty, consumer group coordination is enabled.
+        Construct a consumer and connect to bootstrap broker using a raw
+        IP address. If groupId is non-empty, consumer group coordination
+        is enabled.
 
         Parameters:
             clientId (String):
@@ -69,6 +98,20 @@ public class KafkaConsumer:
                 Consumer group ID (empty for manual assignment).
         """
 
+        self.initConsumer( clientId, bootstrapIpAddress, bootstrapPort, groupId )
+
+    protect function initConsumerDefaults( self, String clientId, String groupId ) -> Void:
+
+        """
+        Initialize consumer configuration defaults.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            groupId (String):
+                Consumer group ID.
+        """
+
         self.clientId = clientId
         self.groupId = groupId
         self.maxPollRecords = 500
@@ -76,17 +119,44 @@ public class KafkaConsumer:
         self.closed = False
         self.consumerLock = new Spinlock()
 
-        self.client = new KafkaClient( clientId )
-        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
+    protect function initConsumerComponents( self, String groupId ) -> Void:
+
+        """
+        Create internal components after client is connected.
+
+        Parameters:
+            groupId (String):
+                Consumer group ID.
+        """
 
         self.subscription = new SubscriptionState( self.defaultResetStrategy )
-
         self.fetcher = new Fetcher( self.client, self.subscription )
 
         if stringLen( groupId ) > 0:
             self.coordinator = new ConsumerCoordinator( self.client, self.subscription, groupId )
         else:
             self.coordinator = None
+
+    protect function initConsumer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort, String groupId ) -> Void:
+
+        """
+        Initialize consumer state and connect to bootstrap broker.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapIpAddress (I64):
+                Bootstrap broker IPv4 address as packed 32-bit integer.
+            bootstrapPort (I64):
+                Bootstrap broker port.
+            groupId (String):
+                Consumer group ID.
+        """
+
+        self.initConsumerDefaults( clientId, groupId )
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
+        self.initConsumerComponents( groupId )
 
     public function setMaxPollRecords( self, I64 maxPollRecords ) -> Void:
 
