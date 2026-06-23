@@ -1,18 +1,16 @@
 package testing
 
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
 from uranite.io.console import puts
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from cluster import ClusterMetadata
 
 function main() -> I64:
     puts( "=== connectionForBroker debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "debug-conn" )
-    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrap:", bootOk )
     if not bootOk:
         return 1
