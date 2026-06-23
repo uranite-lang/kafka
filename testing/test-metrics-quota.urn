@@ -1,10 +1,8 @@
 package testing
 
-from metrics.quota import Quota, upperBound, lowerBound
-from uranite.testing.assertions import {
-    assertEqualI64, assertTrue, assertFalse
-}
+from kafka.metrics.quota import Quota, lowerBound, upperBound
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64, assertFalse, assertTrue
 
 public function main() -> I32:
     putsln( "=== Kafka Metrics Quota Tests ===" )
