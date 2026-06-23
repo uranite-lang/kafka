@@ -1,15 +1,13 @@
 package testing
 
-from uranite.io.console import puts
+from kafka.admin.admin import KafkaAdminClient
 from uranite.datetime.datetime import currentTimeNanos
+from uranite.io.console import puts
 
-from structs import parseIpv4String
-from admin.admin import KafkaAdminClient
 
 function main() -> I64:
     puts( "=== test with datetime import ===" )
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
-    KafkaAdminClient admin = new KafkaAdminClient( "test", brokerIpAddress, 9092 )
+    KafkaAdminClient admin = new KafkaAdminClient( "test", "127.0.0.1:9092" )
     puts( "created" )
     admin.close()
     return 0
