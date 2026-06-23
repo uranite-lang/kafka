@@ -22,17 +22,18 @@
 
 package kafka.producer.producer
 
-from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.future import KafkaFuture
+from kafka.producer.accumulator import RecordAccumulator
+from kafka.producer.partitioner import DefaultPartitioner, Partitioner
+from kafka.producer.sender import Sender
+from kafka.producer.transaction-manager import TXN_UNINITIALIZED, TransactionManager
+from kafka.record.batch import COMPRESSION_NONE
 from uranite.datetime.datetime import currentTimeNanos
-from client import KafkaClient
-from cluster import ClusterMetadata
-from future import KafkaFuture
-from producer.partitioner import Partitioner, DefaultPartitioner
-from producer.accumulator import RecordAccumulator
-from producer.sender import Sender
-from producer.transaction-manager import TransactionManager, TXN_UNINITIALIZED
-from record.batch import COMPRESSION_NONE
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.net.address import HostAddress, parseHostPort
+from uranite.os.sync.spinlock import Spinlock
 
 public class KafkaProducer:
 
@@ -60,11 +61,30 @@ public class KafkaProducer:
     protect I64 compressionType
     protect Boolean enableIdempotence
 
+    public function KafkaProducer( self, String clientId, String bootstrapServers[] ) -> Void:
+
+        """
+        Construct a producer and connect to one of the bootstrap brokers.
+        Tries each "host:port" address in order until one succeeds.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapServers (String[]):
+                One or more bootstrap broker addresses in "host:port" format
+                (e.g., "127.0.0.1:9092", "10.0.0.2:9092").
+        """
+
+        self.initProducerDefaults( clientId )
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrapMultiple( bootstrapServers )
+        self.initProducerComponents()
+
     public function KafkaProducer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Void:
 
         """
         Construct a producer with default configuration and connect
-        to the bootstrap broker.
+        to the bootstrap broker using a raw IP address.
 
         Parameters:
             clientId (String):
@@ -73,6 +93,18 @@ public class KafkaProducer:
                 Bootstrap broker IPv4 address as packed 32-bit integer.
             bootstrapPort (I64):
                 Bootstrap broker port.
+        """
+
+        self.initProducer( clientId, bootstrapIpAddress, bootstrapPort )
+
+    protect function initProducerDefaults( self, String clientId ) -> Void:
+
+        """
+        Initialize producer configuration defaults.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
         """
 
         self.clientId = clientId
@@ -89,12 +121,35 @@ public class KafkaProducer:
         self.producerLock = new Spinlock()
         self.transactionManager = None
 
-        self.client = new KafkaClient( clientId )
-        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
+    protect function initProducerComponents( self ) -> Void:
+
+        """
+        Create internal components after client is connected.
+        """
 
         self.accumulator = new RecordAccumulator( self.batchSize, self.lingerMs, self.compressionType )
         self.partitioner = new DefaultPartitioner()
         self.sender = new Sender( self.client, self.accumulator, self.acks, self.requestTimeoutMs, self.retries, self.retryBackoffMs )
+
+    protect function initProducer( self, String clientId, I64 bootstrapIpAddress, I64 bootstrapPort ) -> Void:
+
+        """
+        Initialize producer state, connect to bootstrap broker, and
+        create internal components.
+
+        Parameters:
+            clientId (String):
+                Client identifier.
+            bootstrapIpAddress (I64):
+                Bootstrap broker IPv4 address as packed 32-bit integer.
+            bootstrapPort (I64):
+                Bootstrap broker port.
+        """
+
+        self.initProducerDefaults( clientId )
+        self.client = new KafkaClient( clientId )
+        self.client.bootstrap( bootstrapIpAddress, bootstrapPort )
+        self.initProducerComponents()
 
     public function setAcks( self, I64 acks ) -> Void:
 
@@ -268,6 +323,35 @@ public class KafkaProducer:
             return False
         return self.transactionManager.abortTransaction( self.client )
 
+    public function send( self, String topicName, String key, String value ) -> KafkaFuture:
+
+        """
+        Send a record with String key and value to the specified topic.
+        The partition is chosen by the configured partitioner.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            key (String):
+                The record key.
+            value (String):
+                The record value.
+
+        Returns:
+            KafkaFuture:
+                Completion future.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        I64 keyAddr = stringToPtr( key )
+        I64 keyLen = stringLen( key )
+        I64 valAddr = stringToPtr( value )
+        I64 valLen = stringLen( value )
+        return self.send( topicName, keyAddr, keyLen, valAddr, valLen )
+
     public function send( self, String topicName, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> KafkaFuture:
 
         """
@@ -314,6 +398,36 @@ public class KafkaProducer:
             baseSequence = self.transactionManager.nextSequence( partitionIndex )
 
         return self.accumulator.append( topicName, partitionIndex, currentTimeMs, keyAddress, keyLength, valueAddress, valueLength, producerId, producerEpoch, baseSequence, currentTimeMs )
+
+    public function sendToPartition( self, String topicName, I64 partitionIndex, String key, String value ) -> KafkaFuture:
+
+        """
+        Send a record with String key and value to a specific partition.
+
+        Parameters:
+            topicName (String):
+                Target topic.
+            partitionIndex (I64):
+                Target partition.
+            key (String):
+                The record key.
+            value (String):
+                The record value.
+
+        Returns:
+            KafkaFuture:
+                Completion future.
+
+        Complexity:
+            Time: O(1) amortized
+            Space: O(1) amortized
+        """
+
+        I64 keyAddr = stringToPtr( key )
+        I64 keyLen = stringLen( key )
+        I64 valAddr = stringToPtr( value )
+        I64 valLen = stringLen( value )
+        return self.sendToPartition( topicName, partitionIndex, keyAddr, keyLen, valAddr, valLen )
 
     public function sendToPartition( self, String topicName, I64 partitionIndex, I64 keyAddress, I64 keyLength, I64 valueAddress, I64 valueLength ) -> KafkaFuture:
 
