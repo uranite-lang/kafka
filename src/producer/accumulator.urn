@@ -22,18 +22,18 @@
 
 package kafka.producer.accumulator
 
+from kafka.future import KafkaFuture
+from kafka.record.batch import COMPRESSION_NONE, RecordBatch, RecordBatchBuilder
+from uranite.encoding.binary import copyBytes
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from uranite.encoding.binary import copyBytes
-from record.batch import RecordBatchBuilder, RecordBatch, COMPRESSION_NONE
-from future import KafkaFuture
 
 const I64 MAX_PARTITION_BATCHES = 1024
 const I64 DEFAULT_BATCH_SIZE = 16384
 const I64 DEFAULT_LINGER_MS = 0
 
-public class PartitionBatch:
+public struct PartitionBatch:
 
     """
     An in-progress record batch for a single partition with its
