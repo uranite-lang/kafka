@@ -41,11 +41,11 @@
 
 package kafka.record.legacyrecord
 
+from uranite.encoding.binary import copyBytes
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.encoding.crc32 import crc32
-from uranite.memory.allocator import alloc, dealloc
 from uranite.io.syscall import readByteAt, writeByteAt
-from uranite.encoding.binary import copyBytes
+from uranite.memory.allocator import alloc, dealloc
 
 const I64 MAGIC_V0 = 0
 const I64 MAGIC_V1 = 1
@@ -260,7 +260,9 @@ public class LegacyRecord:
             self.valueAddress = 0
 
 export {
-    MAGIC_V0, MAGIC_V1,
-    LEGACY_RECORD_OVERHEAD_V0, LEGACY_RECORD_OVERHEAD_V1,
-    LegacyRecord
+    LEGACY_RECORD_OVERHEAD_V0,
+    LEGACY_RECORD_OVERHEAD_V1,
+    LegacyRecord,
+    MAGIC_V0,
+    MAGIC_V1
 }
