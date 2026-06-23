@@ -22,11 +22,8 @@
 
 package kafka.protocol.leave_group
 
+from kafka.protocol.types import skipTaggedFields, writeCompactString, writeString, writeTaggedFields
 from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import {
-    writeString, writeCompactString,
-    writeTaggedFields, skipTaggedFields
-}
 
 public class LeaveGroupRequest:
 
