@@ -1,17 +1,24 @@
 package testing
 
-from uranite.io.console import puts
+from kafka.connection import BrokerConnection
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import {
+    FetchPartitionData,
+    FetchPartitionResponse,
+    FetchRequest,
+    FetchResponse,
+    FetchTopicData,
+    FetchTopicResponse
+}
+from kafka.protocol.header import readResponseHeader
 from uranite.encoding.buffer import BinaryBuffer
-from structs import parseIpv4String
-from connection import BrokerConnection
-from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchPartitionResponse, FetchTopicResponse, FetchResponse
-from protocol.header import readResponseHeader
-from protocol.api import API_FETCH
+from uranite.io.console import puts
+from uranite.net.address import parseIpv4
 
 function main() -> I64:
     puts( "=== simple fetch ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
 
     BrokerConnection connection = new BrokerConnection( brokerIpAddress, 9092, 0, "simple-fetch", 0 )
     Boolean connected = connection.connect()
