@@ -22,15 +22,20 @@
 
 package kafka.protocol.add_partitions_to_txn
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
 public class AddPartitionsToTxnTopic:
 
@@ -276,7 +281,7 @@ public class AddPartitionsToTxnResponse:
             skipTaggedFields( buffer )
 
 export {
-    AddPartitionsToTxnTopic,
     AddPartitionsToTxnRequest,
-    AddPartitionsToTxnResponse
+    AddPartitionsToTxnResponse,
+    AddPartitionsToTxnTopic
 }
