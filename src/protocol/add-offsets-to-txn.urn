@@ -22,12 +22,15 @@
 
 package kafka.protocol.addoffsetstotxn
 
-from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import {
-    writeString, readString,
-    writeCompactString, readCompactString,
-    writeTaggedFields, skipTaggedFields
+from kafka.protocol.types import {
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
 
 public class AddOffsetsToTxnRequest:
 
