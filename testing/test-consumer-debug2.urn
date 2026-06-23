@@ -1,19 +1,17 @@
 package testing
 
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.consumer.coordinator import ConsumerCoordinator
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, SubscriptionState
 from uranite.io.console import puts
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from consumer.subscription import SubscriptionState, OFFSET_RESET_EARLIEST
-from consumer.coordinator import ConsumerCoordinator
 
 function main() -> I64:
     puts( "=== coordinator debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "debug-client" )
-    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrap:", bootOk )
     if not bootOk:
         return 1
