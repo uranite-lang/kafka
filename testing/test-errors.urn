@@ -1,10 +1,8 @@
 package testing
 
-from errors import KafkaError, BrokerResponseError, errorForCode
-from uranite.testing.assertions import {
-    assertEqualI64, assertTrue, assertEqualStr
-}
+from kafka.errors import BrokerResponseError, KafkaError, errorForCode
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64, assertEqualStr, assertTrue
 
 public function main() -> I32:
     putsln( "=== Kafka Errors Tests ===" )
