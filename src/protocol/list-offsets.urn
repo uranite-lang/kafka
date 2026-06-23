@@ -21,15 +21,20 @@
 
 package kafka.protocol.list_offsets
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactString,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
 from uranite.memory.allocator import alloc, dealloc
-from protocol.types import {
-    writeString, readString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
 
 const I64 OFFSET_TIMESTAMP_LATEST = -1
 """Fetch the latest (highest) offset."""
@@ -37,7 +42,7 @@ const I64 OFFSET_TIMESTAMP_LATEST = -1
 const I64 OFFSET_TIMESTAMP_EARLIEST = -2
 """Fetch the earliest (lowest) offset."""
 
-public class ListOffsetsPartition:
+public struct ListOffsetsPartition:
 
     """
     Per-partition parameters for a ListOffsets request.
@@ -234,7 +239,7 @@ public class ListOffsetsRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class ListOffsetsPartitionResponse:
+public struct ListOffsetsPartitionResponse:
 
     """
     Per-partition response from a ListOffsets request.
@@ -440,11 +445,12 @@ public class ListOffsetsResponse:
             self.topicsAddress = 0
 
 export {
-    OFFSET_TIMESTAMP_LATEST, OFFSET_TIMESTAMP_EARLIEST,
     ListOffsetsPartition,
-    ListOffsetsTopic,
-    ListOffsetsRequest,
     ListOffsetsPartitionResponse,
+    ListOffsetsRequest,
+    ListOffsetsResponse,
+    ListOffsetsTopic,
     ListOffsetsTopicResponse,
-    ListOffsetsResponse
+    OFFSET_TIMESTAMP_EARLIEST,
+    OFFSET_TIMESTAMP_LATEST
 }
