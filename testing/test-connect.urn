@@ -1,19 +1,19 @@
 package testing
 
-from uranite.io.console import puts
-from uranite.io.syscall import writeByteAt, readByteAt
-from uranite.memory.allocator import alloc, dealloc
-from uranite.net.socket import tcpConnect, socketSend, socketRecv, socketClose
-from uranite.encoding.buffer import BinaryBuffer
 from uranite.encoding.binary import writeI16Be, writeI32Be
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.console import puts
+from uranite.io.syscall import readByteAt, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+from uranite.net.address import parseIpv4
+from uranite.net.socket import socketClose, socketRecv, socketSend, tcpConnect
 
-from structs import parseIpv4String
 
 function main() -> I64:
 
     puts( "=== Kafka connect test ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
+    I64 brokerIpAddress = parseIpv4( "127.0.0.1" )
     puts( "parsed IP:", brokerIpAddress )
 
     I64 socketFd = tcpConnect( brokerIpAddress, 9092 )
