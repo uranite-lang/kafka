@@ -1,17 +1,15 @@
 package testing
 
+from kafka.consumer.consumer import KafkaConsumer
+from kafka.consumer.fetcher import FetchedRecords
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST
 from uranite.io.console import puts
-from structs import parseIpv4String
-from consumer.consumer import KafkaConsumer
-from consumer.fetcher import FetchedRecords
-from consumer.subscription import OFFSET_RESET_EARLIEST
 
 function main() -> I64:
     puts( "=== consumer debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
-    KafkaConsumer consumer = new KafkaConsumer( "debug-consumer", brokerIpAddress, 9092, "debug-group" )
+    KafkaConsumer consumer = new KafkaConsumer( "debug-consumer", "127.0.0.1:9092", "debug-group" )
     consumer.setAutoOffsetReset( OFFSET_RESET_EARLIEST )
     consumer.setFetchMinBytes( 1 )
     consumer.setFetchMaxWaitMs( 500 )
