@@ -22,14 +22,11 @@
 
 package kafka.protocol.sasl_handshake
 
+from kafka.protocol.types import readArrayLength, readString, writeArrayLength, writeString
 from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
 from uranite.functions.builtin import ptrToString
-from protocol.types import {
-    writeString, readString,
-    writeArrayLength, readArrayLength
-}
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
 public class SaslHandshakeRequest:
 
