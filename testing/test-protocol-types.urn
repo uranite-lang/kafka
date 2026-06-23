@@ -1,17 +1,20 @@
 package testing
 
+from kafka.protocol.types import {
+    readArrayLength,
+    readBoolean,
+    readCompactArrayLength,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeBoolean,
+    writeCompactArrayLength,
+    writeString,
+    writeTaggedFields
+}
 from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import {
-    writeString, readString,
-    writeBoolean, readBoolean,
-    writeArrayLength, readArrayLength,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
-}
-from uranite.testing.assertions import {
-    assertEqualI64, assertEqualStr, assertTrue, assertFalse
-}
 from uranite.io.console import putsln
+from uranite.testing.assertions import assertEqualI64, assertEqualStr, assertFalse, assertTrue
 
 public function main() -> I32:
     putsln( "=== Kafka Protocol Types Tests ===" )
