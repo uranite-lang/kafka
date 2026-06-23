@@ -21,15 +21,15 @@
 
 package kafka.metrics.metrics
 
+from kafka.metrics.kafka-metric import KafkaMetric
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
+from kafka.metrics.reporter import MetricsReporter
+from kafka.metrics.sensor import Sensor
+from uranite.io.syscall import readByteAt, stringLen, stringToPtr
 from uranite.memory.allocator import alloc, dealloc
 from uranite.os.sync.spinlock import Spinlock
-from uranite.io.syscall import stringToPtr, stringLen, readByteAt
-from metrics.metric-name import MetricName
-from metrics.metric-config import MetricConfig
-from metrics.kafka-metric import KafkaMetric
-from metrics.measurable import Measurable
-from metrics.sensor import Sensor
-from metrics.reporter import MetricsReporter
 
 const I64 MAX_SENSORS = 128
 const I64 MAX_METRICS = 512
