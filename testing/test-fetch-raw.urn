@@ -1,22 +1,20 @@
 package testing
 
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.protocol.api import API_FETCH
+from kafka.protocol.fetch import FetchPartitionData, FetchRequest, FetchResponse, FetchTopicData
+from uranite.encoding.buffer import BinaryBuffer
 from uranite.io.console import puts
 from uranite.io.syscall import readByteAt
-from uranite.encoding.buffer import BinaryBuffer
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchResponse
-from protocol.api import API_FETCH
 
 function main() -> I64:
     puts( "=== raw fetch debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "raw-fetch" )
-    Boolean bootstrapped = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootstrapped = client.bootstrap( "127.0.0.1:9092" )
     puts( "1. bootstrapped:", bootstrapped )
 
     ClusterMetadata clusterMetadata = client.getClusterMetadata()
