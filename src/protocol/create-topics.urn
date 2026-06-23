@@ -21,19 +21,26 @@
 
 package kafka.protocol.create_topics
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.functions.builtin import ptrToString
-from admin.types import NewTopic
-from protocol.types import {
-    writeString, readString,
-    writeNullableString, readNullableString,
-    writeArrayLength, readArrayLength,
-    writeCompactString, readCompactString,
-    writeCompactNullableString, readCompactNullableString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeTaggedFields, skipTaggedFields
+from kafka.admin.types import NewTopic
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactNullableString,
+    readCompactString,
+    readNullableString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
+    writeCompactArrayLength,
+    writeCompactNullableString,
+    writeCompactString,
+    writeNullableString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import ptrToString
+from uranite.memory.allocator import alloc, dealloc
 
 public class CreateTopicsRequest:
 
@@ -175,7 +182,7 @@ public class CreateTopicsRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class CreateTopicResult:
+public struct CreateTopicResult:
 
     """
     Per-topic result from a CreateTopics response.
@@ -313,8 +320,8 @@ public class CreateTopicsResponse:
             self.resultsAddress = 0
 
 export {
-    NewTopic,
-    CreateTopicsRequest,
     CreateTopicResult,
-    CreateTopicsResponse
+    CreateTopicsRequest,
+    CreateTopicsResponse,
+    NewTopic
 }
