@@ -22,7 +22,7 @@
 
 package kafka.metrics.measurable
 
-from metrics.metric-config import MetricConfig
+from kafka.metrics.metric-config import MetricConfig
 
 public interface Measurable:
 
