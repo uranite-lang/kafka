@@ -1,23 +1,21 @@
 package testing
 
-from uranite.io.console import puts
+from kafka.admin.types import NewTopic
+from kafka.client import KafkaClient
+from kafka.connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
+from kafka.protocol.api import API_CREATE_TOPICS
+from kafka.protocol.create-topics import CreateTopicResult, CreateTopicsRequest, CreateTopicsResponse
+from kafka.protocol.header import readResponseHeader
 from uranite.encoding.buffer import BinaryBuffer
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection, SECURITY_PLAINTEXT, STATE_READY
-from admin.types import NewTopic
-from protocol.api import API_CREATE_TOPICS
-from protocol.header import readResponseHeader
-from protocol.create-topics import CreateTopicsRequest, CreateTopicsResponse, CreateTopicResult
+from uranite.io.console import puts
 
 function main() -> I64:
     puts( "=== admin debug ===" )
 
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
     KafkaClient client = new KafkaClient( "debug-admin" )
 
     puts( "1. bootstrapping..." )
-    Boolean bootOk = client.bootstrap( brokerIpAddress, 9092 )
+    Boolean bootOk = client.bootstrap( "127.0.0.1:9092" )
     puts( "2. bootstrap:", bootOk )
 
     if not bootOk:
