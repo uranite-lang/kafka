@@ -29,8 +29,8 @@
 
 package kafka.protocol.header
 
+from kafka.protocol.types import skipTaggedFields, writeString, writeTaggedFields
 from uranite.encoding.buffer import BinaryBuffer
-from protocol.types import writeString, writeTaggedFields, skipTaggedFields
 
 public function writeRequestHeader( BinaryBuffer buffer, I64 apiKey, I64 apiVersion, I64 correlationId, String clientId, I64 headerVersion ) -> Void:
 
@@ -122,7 +122,7 @@ public function requestHeaderSize( I64 clientIdLength, I64 headerVersion ) -> I6
     return headerSize
 
 export {
-    writeRequestHeader,
     readResponseHeader,
-    requestHeaderSize
+    requestHeaderSize,
+    writeRequestHeader
 }
