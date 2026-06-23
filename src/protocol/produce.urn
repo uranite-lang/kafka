@@ -22,21 +22,26 @@
 
 package kafka.protocol.produce
 
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.io.syscall import stringToPtr, stringLen
-from protocol.types import {
-    writeString, readString,
-    writeNullableString,
-    writeArrayLength, readArrayLength,
+from kafka.protocol.types import {
+    readArrayLength,
+    readCompactArrayLength,
+    readCompactString,
+    readString,
+    skipTaggedFields,
+    writeArrayLength,
     writeBytes,
-    writeTaggedFields, skipTaggedFields,
-    writeCompactString, readCompactString,
-    writeCompactArrayLength, readCompactArrayLength,
-    writeCompactNullableString
+    writeCompactArrayLength,
+    writeCompactNullableString,
+    writeCompactString,
+    writeNullableString,
+    writeString,
+    writeTaggedFields
 }
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.io.syscall import stringLen, stringToPtr
+from uranite.memory.allocator import alloc, dealloc
 
-public class ProducePartitionData:
+public struct ProducePartitionData:
 
     """
     Record batch data for a single partition in a Produce request.
@@ -256,7 +261,7 @@ public class ProduceRequest:
             dealloc( self.topicsAddress )
             self.topicsAddress = 0
 
-public class ProducePartitionResponse:
+public struct ProducePartitionResponse:
 
     """
     Per-partition response from a Produce request. Contains the assigned
@@ -516,9 +521,9 @@ public class ProduceResponse:
 
 export {
     ProducePartitionData,
-    ProduceTopicData,
-    ProduceRequest,
     ProducePartitionResponse,
-    ProduceTopicResponse,
-    ProduceResponse
+    ProduceRequest,
+    ProduceResponse,
+    ProduceTopicData,
+    ProduceTopicResponse
 }
