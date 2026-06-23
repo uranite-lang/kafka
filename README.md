@@ -1,19 +1,19 @@
 # Uranite Kafka Client
 
-A native Apache Kafka client library written entirely in Uranite. Zero C runtime dependency — all network I/O, wire protocol encoding, and byte manipulation use raw Linux syscalls and inline assembly. Implements the Kafka binary protocol directly over TCP sockets.
+A native Apache Kafka client library written entirely in Uranite. Zero C runtime dependency - all network I/O, wire protocol encoding, and byte manipulation use raw Linux syscalls and inline assembly. Implements the Kafka binary protocol directly over TCP sockets.
 
 ## Features
 
-- **Producer** — batching, partitioning (default hash + round-robin), linger, acks, flush, idempotent and transactional semantics
-- **Consumer** — subscribe/assign, poll, commit (sync), seek, pause/resume, consumer group coordination (join/sync/heartbeat/leave), range and round-robin partition assignment
-- **Admin** — create/delete topics, describe topics, describe cluster, describe/alter configs
-- **Wire Protocol** — 26 request/response codec pairs covering 48 API keys (Produce, Fetch, Metadata, Offsets, FindCoordinator, JoinGroup, SyncGroup, Heartbeat, LeaveGroup, OffsetCommit, OffsetFetch, CreateTopics, DeleteTopics, DescribeConfigs, AlterConfigs, ApiVersions, SASL Handshake/Authenticate, InitProducerId, AddPartitionsToTxn, AddOffsetsToTxn, EndTxn, TxnOffsetCommit, ListOffsets, OffsetsForLeaderEpoch, and more)
-- **Record Batch** — modern format (magic 2, KIP-98) encoding/decoding with CRC-32C validation; legacy format (magic 0/1) read support
-- **Compression** — constants for none, gzip, snappy, lz4, zstd (codec integration at batch level)
-- **SASL Authentication** — PLAIN, SCRAM-SHA-256/512, OAUTHBEARER, GSSAPI (Kerberos), AWS_MSK_IAM
-- **Security Protocols** — PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL
-- **Metrics** — sensor/stat/reporter framework with Avg, Count, Max, Min, Total, Rate stats and configurable quotas
-- **Futures** — `KafkaFuture` for async produce result tracking with callback support
+- **Producer** - batching, partitioning (default hash + round-robin), linger, acks, flush, idempotent and transactional semantics
+- **Consumer** - subscribe/assign, poll, commit (sync), seek, pause/resume, consumer group coordination (join/sync/heartbeat/leave), range and round-robin partition assignment
+- **Admin** - create/delete topics, describe topics, describe cluster, describe/alter configs
+- **Wire Protocol** - 26 request/response codec pairs covering 48 API keys (Produce, Fetch, Metadata, Offsets, FindCoordinator, JoinGroup, SyncGroup, Heartbeat, LeaveGroup, OffsetCommit, OffsetFetch, CreateTopics, DeleteTopics, DescribeConfigs, AlterConfigs, ApiVersions, SASL Handshake/Authenticate, InitProducerId, AddPartitionsToTxn, AddOffsetsToTxn, EndTxn, TxnOffsetCommit, ListOffsets, OffsetsForLeaderEpoch, and more)
+- **Record Batch** - modern format (magic 2, KIP-98) encoding/decoding with CRC-32C validation; legacy format (magic 0/1) read support
+- **Compression** - constants for none, gzip, snappy, lz4, zstd (codec integration at batch level)
+- **SASL Authentication** - PLAIN, SCRAM-SHA-256/512, OAUTHBEARER, GSSAPI (Kerberos), AWS_MSK_IAM
+- **Security Protocols** - PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL
+- **Metrics** - sensor/stat/reporter framework with Avg, Count, Max, Min, Total, Rate stats and configurable quotas
+- **Futures** - `KafkaFuture` for async produce result tracking with callback support
 
 ## Requirements
 
@@ -27,14 +27,7 @@ A native Apache Kafka client library written entirely in Uranite. Zero C runtime
 ### Compile
 
 ```bash
-# From the kafka module directory
-uranite examples/stress-test.urn -M /path/to/stdlibs -I src -o kafka-stress
-
-# Or from the Uranite repo root
-./build/uranite modules/kafka/examples/stress-test.urn \
-    -M stdlibs \
-    -I modules/kafka/src \
-    -o /tmp/kafka-stress
+uranite -r -I src examples/stress-test.urn
 ```
 
 ### Producer
@@ -148,39 +141,39 @@ metrics.close()
 
 ```
 src/
-├── __mod__.urn              # Package root — re-exports all public API
-├── client.urn               # KafkaClient — connection pool and metadata management
-├── cluster.urn              # ClusterMetadata — broker/topic/partition topology
-├── connection.urn           # BrokerConnection — TCP socket + Kafka framing + SASL/TLS
+├── __mod__.urn              # Package root - re-exports all public API
+├── client.urn               # KafkaClient - connection pool and metadata management
+├── cluster.urn              # ClusterMetadata - broker/topic/partition topology
+├── connection.urn           # BrokerConnection - TCP socket + Kafka framing + SASL/TLS
 ├── errors.urn               # KafkaError hierarchy matching broker error codes
-├── future.urn               # KafkaFuture — async produce result with callbacks
+├── future.urn               # KafkaFuture - async produce result with callbacks
 ├── structs.urn              # Shared data types (TopicPartition, BrokerMetadata, etc.)
 ├── admin/
-│   ├── admin.urn            # KafkaAdminClient — topic/cluster management
+│   ├── admin.urn            # KafkaAdminClient - topic/cluster management
 │   └── types.urn            # NewTopic, TopicDescription, ConfigEntry, ClusterDescription
 ├── consumer/
-│   ├── consumer.urn         # KafkaConsumer — high-level consumer
-│   ├── coordinator.urn      # ConsumerCoordinator — group join/sync/heartbeat
-│   ├── fetcher.urn          # Fetcher — fetch request/response pipeline
-│   └── subscription.urn     # SubscriptionState — topic/partition tracking
+│   ├── consumer.urn         # KafkaConsumer - high-level consumer
+│   ├── coordinator.urn      # ConsumerCoordinator - group join/sync/heartbeat
+│   ├── fetcher.urn          # Fetcher - fetch request/response pipeline
+│   └── subscription.urn     # SubscriptionState - topic/partition tracking
 ├── metrics/
-│   ├── metrics.urn          # Metrics registry — sensors, reporters
-│   ├── sensor.urn           # Sensor — named measurement point
+│   ├── metrics.urn          # Metrics registry - sensors, reporters
+│   ├── sensor.urn           # Sensor - named measurement point
 │   ├── stat.urn             # Stat interface
 │   ├── stats.urn            # Avg, Count, Max, Min, Total, Rate
-│   ├── kafka-metric.urn     # KafkaMetric — metric instance
-│   ├── metric-name.urn      # MetricName — name/group/description
-│   ├── metric-config.urn    # MetricConfig — time windows, samples, quotas
+│   ├── kafka-metric.urn     # KafkaMetric - metric instance
+│   ├── metric-name.urn      # MetricName - name/group/description
+│   ├── metric-config.urn    # MetricConfig - time windows, samples, quotas
 │   ├── measurable.urn       # Measurable interface
 │   ├── compound-stat.urn    # CompoundStat with named sub-measurements
-│   ├── quota.urn            # Quota — upper/lower bound enforcement
+│   ├── quota.urn            # Quota - upper/lower bound enforcement
 │   └── reporter.urn         # MetricsReporter interface + DictReporter
 ├── producer/
-│   ├── producer.urn         # KafkaProducer — high-level producer
-│   ├── accumulator.urn      # RecordAccumulator — batch queuing per partition
-│   ├── sender.urn           # Sender — drains batches and sends produce requests
+│   ├── producer.urn         # KafkaProducer - high-level producer
+│   ├── accumulator.urn      # RecordAccumulator - batch queuing per partition
+│   ├── sender.urn           # Sender - drains batches and sends produce requests
 │   ├── partitioner.urn      # Partitioner interface + Default (murmur2) + RoundRobin
-│   └── transaction-manager.urn  # TransactionManager — idempotent/transactional state machine
+│   └── transaction-manager.urn  # TransactionManager - idempotent/transactional state machine
 ├── protocol/
 │   ├── api.urn              # API key constants (48 keys)
 │   ├── header.urn           # Request/response header framing
@@ -214,7 +207,7 @@ src/
 │   ├── batch.urn            # RecordBatch + RecordBatchBuilder (magic 2)
 │   ├── legacy-record.urn    # LegacyRecord (magic 0/1)
 │   ├── legacy-batch.urn     # LegacyRecordBatch
-│   ├── memory-records.urn   # MemoryRecords — batch iterator
+│   ├── memory-records.urn   # MemoryRecords - batch iterator
 │   └── compressor.urn       # Compression codec dispatch
 └── sasl/
     ├── mechanism.urn        # SaslMechanism interface
@@ -333,29 +326,27 @@ The producer accumulates records into per-partition batches (`RecordAccumulator`
 
 The consumer coordinates with the group (join/sync/heartbeat via `ConsumerCoordinator`), then pipelines fetch requests through `Fetcher`. Records are decoded from `RecordBatch` wire format and returned as `FetchedRecords`.
 
-All I/O is synchronous and single-threaded per connection. There is no C runtime dependency — sockets, memory allocation, time, and byte manipulation all go through Uranite's raw syscall layer.
+All I/O is synchronous and single-threaded per connection. There is no C runtime dependency - sockets, memory allocation, time, and byte manipulation all go through Uranite's raw syscall layer.
 
 ## Testing
 
 ```bash
 # Compile all 44 test files
-STDLIBS=/path/to/stdlibs
 for f in testing/*.urn; do
-    timeout 10 ./build/uranite "$f" -M "$STDLIBS" -I src -o /tmp/kafka-test 2>&1 | tail -1
+    timeout 10 uranite -r -I src "$f"
 done
 
 # Run the stress test (requires a Kafka broker at 127.0.0.1:9092)
-./build/uranite examples/stress-test.urn -M "$STDLIBS" -I src -o /tmp/kafka-stress
-/tmp/kafka-stress
+uranite examples/stress-test.urn -r -I src
 ```
 
 The stress test runs six phases:
-1. **Admin Setup** — create topic with 3 partitions
-2. **Producer Stress** — blast 10,000 messages with sequenced keys
-3. **Consumer Verify** — consume all records back, verify count
-4. **Multi-Partition** — produce/consume across all partitions
-5. **Burst** — high-throughput burst with timing metrics
-6. **Cluster Inspection** — describe cluster and topic state
+1. **Admin Setup** - create topic with 3 partitions
+2. **Producer Stress** - blast 10,000 messages with sequenced keys
+3. **Consumer Verify** - consume all records back, verify count
+4. **Multi-Partition** - produce/consume across all partitions
+5. **Burst** - high-throughput burst with timing metrics
+6. **Cluster Inspection** - describe cluster and topic state
 
 ## Stats
 
@@ -370,4 +361,4 @@ The stress test runs six phases:
 
 ## License
 
-GNU General Public License v3 — see [LICENSE](https://www.gnu.org/licenses/gpl-3.0.html).
+GNU General Public License v3 - see [LICENSE](https://www.gnu.org/licenses/gpl-3.0.html).
