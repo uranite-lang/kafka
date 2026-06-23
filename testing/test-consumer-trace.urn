@@ -1,35 +1,43 @@
 package testing
 
-from uranite.io.console import puts
-from uranite.encoding.buffer import BinaryBuffer
-from uranite.memory.allocator import alloc, dealloc
-from uranite.encoding.binary import readI32Be, readI16Be, writeI16Be, writeI32Be, copyBytes
-from uranite.io.syscall import stringToPtr, stringLen, writeByteAt
-from uranite.functions.builtin import equals
-from uranite.datetime.datetime import currentTimeNanos
-
-from structs import parseIpv4String
-from client import KafkaClient
-from connection import BrokerConnection
-from cluster import ClusterMetadata
-from consumer.subscription import SubscriptionState, TopicPartitionState, OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST
-from protocol.api import {
-    API_FIND_COORDINATOR, API_JOIN_GROUP, API_SYNC_GROUP,
-    API_HEARTBEAT, API_LIST_OFFSETS, API_FETCH
+from kafka.client import KafkaClient
+from kafka.cluster import ClusterMetadata
+from kafka.connection import BrokerConnection
+from kafka.consumer.subscription import OFFSET_RESET_EARLIEST, OFFSET_RESET_LATEST, SubscriptionState, TopicPartitionState
+from kafka.protocol.api import {
+    API_FETCH,
+    API_FIND_COORDINATOR,
+    API_HEARTBEAT,
+    API_JOIN_GROUP,
+    API_LIST_OFFSETS,
+    API_SYNC_GROUP
 }
-from protocol.header import readResponseHeader
-from protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
-from protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
-from protocol.sync-group import SyncGroupRequest, SyncGroupAssignment, SyncGroupResponse
-from protocol.list-offsets import ListOffsetsRequest, ListOffsetsTopic, ListOffsetsPartition, ListOffsetsResponse
-from protocol.fetch import FetchRequest, FetchPartitionData, FetchTopicData, FetchResponse
+from kafka.protocol.fetch import FetchPartitionData, FetchRequest, FetchResponse, FetchTopicData
+from kafka.protocol.find-coordinator import FindCoordinatorRequest, FindCoordinatorResponse
+from kafka.protocol.header import readResponseHeader
+from kafka.protocol.join-group import JoinGroupProtocol, JoinGroupRequest, JoinGroupResponse
+from kafka.protocol.list-offsets import ListOffsetsPartition, ListOffsetsRequest, ListOffsetsResponse, ListOffsetsTopic
+from kafka.protocol.sync-group import SyncGroupAssignment, SyncGroupRequest, SyncGroupResponse
+from uranite.datetime.datetime import currentTimeNanos
+from uranite.encoding.binary import {
+    copyBytes,
+    readI16Be,
+    readI32Be,
+    writeI16Be,
+    writeI32Be
+}
+from uranite.encoding.buffer import BinaryBuffer
+from uranite.functions.builtin import equals
+from uranite.io.console import puts
+from uranite.io.syscall import stringLen, stringToPtr, writeByteAt
+from uranite.memory.allocator import alloc, dealloc
+
 
 function main() -> I64:
     puts( "=== consumer trace debug ===" )
-    I64 brokerIpAddress = parseIpv4String( "127.0.0.1" )
 
     KafkaClient client = new KafkaClient( "trace-consumer" )
-    client.bootstrap( brokerIpAddress, 9092 )
+    client.bootstrap( "127.0.0.1:9092" )
     puts( "1. client bootstrapped" )
 
     # Step 1: FindCoordinator
