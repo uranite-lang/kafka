@@ -21,9 +21,9 @@
 
 package kafka.metrics.kafkametric
 
-from metrics.metric-name import MetricName
-from metrics.metric-config import MetricConfig
-from metrics.measurable import Measurable
+from kafka.metrics.measurable import Measurable
+from kafka.metrics.metric-config import MetricConfig
+from kafka.metrics.metric-name import MetricName
 
 public class KafkaMetric:
 
